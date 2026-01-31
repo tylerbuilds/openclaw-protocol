@@ -18,6 +18,7 @@ import type {
   TaskBoard,
   BoardTask,
   SubProject,
+  Pod,
 } from "@/lib/projects/types";
 import { CANVAS_BASE_ZOOM } from "@/lib/canvasDefaults";
 import { MAX_TILE_HEIGHT, MIN_TILE_SIZE } from "@/lib/canvasTileDefaults";
@@ -53,6 +54,7 @@ export type ProjectRuntime = Omit<Project, "tiles"> & {
   tiles: AgentTile[];
   taskBoard?: TaskBoard | null;
   subProjects?: SubProject[];
+  pods?: Pod[];
 };
 
 export type CanvasTransform = {
@@ -93,7 +95,15 @@ type Action =
   // Sub-Projects
   | { type: "addSubProject"; projectId: string; subProject: SubProject }
   | { type: "updateSubProject"; projectId: string; subProjectId: string; patch: Partial<SubProject> }
-  | { type: "removeSubProject"; projectId: string; subProjectId: string };
+  | { type: "removeSubProject"; projectId: string; subProjectId: string }
+  // Pods
+  | { type: "addPod"; projectId: string; pod: Pod }
+  | { type: "updatePod"; projectId: string; podId: string; patch: Partial<Pod> }
+  | { type: "removePod"; projectId: string; podId: string }
+  | { type: "addTileToPod"; projectId: string; tileId: string; podId: string }
+  // Undo / Redo
+  | { type: "undo" }
+  | { type: "redo" };
 
 const initialState: CanvasState = {
   projects: [],
@@ -103,6 +113,19 @@ const initialState: CanvasState = {
   loading: true,
   error: null,
 };
+
+type HistoryState = {
+  past: CanvasState[];
+  present: CanvasState;
+  future: CanvasState[];
+};
+
+const HISTORY_LIMIT = 30;
+
+const NON_UNDOABLE: Set<Action["type"]> = new Set([
+  "setStream", "appendOutput", "setCanvas", "selectTile",
+  "loadStore", "setError", "updateTaskBoard",
+]);
 
 const clampTileHeight = (height: number) =>
   Math.min(MAX_TILE_HEIGHT, Math.max(MIN_TILE_SIZE.height, height));
@@ -147,6 +170,7 @@ const hydrateProject = (project: Project): ProjectRuntime => ({
   tiles: Array.isArray(project.tiles) ? project.tiles.map(createRuntimeTile) : [],
   taskBoard: project.taskBoard ?? null,
   subProjects: Array.isArray(project.subProjects) ? project.subProjects : [],
+  pods: Array.isArray(project.pods) ? project.pods : [],
 });
 
 const dehydrateStore = (state: CanvasState): ProjectsStore => ({
@@ -160,6 +184,7 @@ const dehydrateStore = (state: CanvasState): ProjectsStore => ({
     updatedAt: project.updatedAt,
     taskBoard: project.taskBoard ?? null,
     subProjects: project.subProjects ?? [],
+    pods: project.pods ?? [],
     tiles: project.tiles.map((tile) => ({
       id: tile.id,
       name: tile.name,
@@ -240,15 +265,20 @@ const reducer = (state: CanvasState, action: Action): CanvasState => {
       );
     case "removeTile":
       return updateProjectList(state, (projects) =>
-        projects.map((project) =>
-          project.id === action.projectId
-            ? {
-                ...project,
-                tiles: project.tiles.filter((tile) => tile.id !== action.tileId),
-                updatedAt: Date.now(),
-              }
-            : project
-        )
+        projects.map((project) => {
+          if (project.id !== action.projectId) return project;
+          const pods = (project.pods ?? []).map((pod) =>
+            pod.tileIds.includes(action.tileId)
+              ? { ...pod, tileIds: pod.tileIds.filter((id) => id !== action.tileId) }
+              : pod
+          );
+          return {
+            ...project,
+            tiles: project.tiles.filter((tile) => tile.id !== action.tileId),
+            pods,
+            updatedAt: Date.now(),
+          };
+        })
       );
     case "updateTile":
       return updateProjectList(state, (projects) =>
@@ -409,14 +439,110 @@ const reducer = (state: CanvasState, action: Action): CanvasState => {
             : project
         )
       );
+    // Pod actions
+    case "addPod":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                pods: [...(project.pods ?? []), action.pod],
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "updatePod":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                pods: (project.pods ?? []).map((pod) =>
+                  pod.id === action.podId ? { ...pod, ...action.patch } : pod
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "removePod":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                pods: (project.pods ?? []).filter((pod) => pod.id !== action.podId),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "addTileToPod":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) => {
+          if (project.id !== action.projectId) return project;
+          if (!project.tiles.some((t) => t.id === action.tileId)) return project;
+          const pods = (project.pods ?? []).map((pod) => {
+            if (pod.id === action.podId) {
+              return pod.tileIds.includes(action.tileId)
+                ? pod
+                : { ...pod, tileIds: [...pod.tileIds, action.tileId] };
+            }
+            return pod.tileIds.includes(action.tileId)
+              ? { ...pod, tileIds: pod.tileIds.filter((id) => id !== action.tileId) }
+              : pod;
+          });
+          return { ...project, pods, updatedAt: Date.now() };
+        })
+      );
     default:
       return state;
   }
 };
 
+const historyReducer = (history: HistoryState, action: Action): HistoryState => {
+  if (action.type === "undo") {
+    if (history.past.length === 0) return history;
+    const previous = history.past[history.past.length - 1];
+    return {
+      past: history.past.slice(0, -1),
+      present: previous,
+      future: [history.present, ...history.future],
+    };
+  }
+  if (action.type === "redo") {
+    if (history.future.length === 0) return history;
+    const next = history.future[0];
+    return {
+      past: [...history.past, history.present],
+      present: next,
+      future: history.future.slice(1),
+    };
+  }
+
+  const newPresent = reducer(history.present, action);
+  if (newPresent === history.present) return history;
+
+  if (NON_UNDOABLE.has(action.type)) {
+    return { ...history, present: newPresent };
+  }
+
+  const past = [...history.past, history.present].slice(-HISTORY_LIMIT);
+  return { past, present: newPresent, future: [] };
+};
+
+const initialHistory: HistoryState = {
+  past: [],
+  present: initialState,
+  future: [],
+};
+
 type StoreContextValue = {
   state: CanvasState;
   dispatch: React.Dispatch<Action>;
+  canUndo: boolean;
+  canRedo: boolean;
   createTile: (
     projectId: string,
     name: string,
@@ -451,7 +577,10 @@ type StoreContextValue = {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export const AgentCanvasProvider = ({ children }: { children: ReactNode }) => {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [history, dispatch] = useReducer(historyReducer, initialHistory);
+  const state = history.present;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
   const lastSavedRef = useRef<string | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -483,6 +612,11 @@ export const AgentCanvasProvider = ({ children }: { children: ReactNode }) => {
         lastSavedRef.current = serialized;
       });
     }, 250);
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+      }
+    };
   }, [state]);
 
   const createTile = useCallback(
@@ -610,6 +744,8 @@ export const AgentCanvasProvider = ({ children }: { children: ReactNode }) => {
     return {
       state,
       dispatch,
+      canUndo,
+      canRedo,
       createTile,
       refreshStore,
       createOrOpenProject,
@@ -620,6 +756,8 @@ export const AgentCanvasProvider = ({ children }: { children: ReactNode }) => {
     };
   }, [
     state,
+    canUndo,
+    canRedo,
     createTile,
     refreshStore,
     createOrOpenProject,

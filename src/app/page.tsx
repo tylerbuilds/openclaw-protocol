@@ -17,7 +17,8 @@ import {
   getActiveProject,
   useAgentCanvasStore,
 } from "@/features/canvas/state/store";
-import type { BoardTask, SubProject } from "@/lib/projects/types";
+import type { BoardTask, SubProject, Pod } from "@/lib/projects/types";
+import { POD_COLORS } from "@/features/canvas/components/PodNode";
 import {
   checkScrumHealth,
   createScrumTask,
@@ -29,7 +30,9 @@ import {
   importClawBuilderAgent,
   updateProjectTile,
   updateProjectTileParent,
+  deployClawBuilderAgent,
   type DiscoveredAgent,
+  type AgentPreset,
 } from "@/lib/projects/client";
 import { createRandomAgentName, normalizeAgentName } from "@/lib/names/agentNames";
 import type { AgentTile, ProjectRuntime } from "@/features/canvas/state/store";
@@ -202,12 +205,14 @@ const findTileByRunId = (
 };
 
 const AgentCanvasPage = () => {
-  const { client, status } = useGatewayConnection();
+  const { client, status, reconnecting, gatewayUrl, connect: gatewayConnect } = useGatewayConnection();
   const { pool, getClientForTile, getStatusForTile, getModelsForTile, loadModelsForTile } = useGatewayPool();
 
   const {
     state,
     dispatch,
+    canUndo,
+    canRedo,
     createTile,
     createOrOpenProject,
     deleteProject,
@@ -232,6 +237,7 @@ const AgentCanvasPage = () => {
   const [staticModels, setStaticModels] = useState<GatewayModelChoice[]>([]);
   const [showImportDialog, setShowImportDialog] = useState(false);
   const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgent[]>([]);
+  const [agentPresets, setAgentPresets] = useState<AgentPreset[]>([]);
   const [importLoading, setImportLoading] = useState(false);
   const [scrumConnected, setScrumConnected] = useState<boolean | undefined>(undefined);
   const [showSubProjectForm, setShowSubProjectForm] = useState(false);
@@ -1158,10 +1164,12 @@ const AgentCanvasPage = () => {
     try {
       const result = await discoverClawBuilderAgents();
       setDiscoveredAgents(result.agents);
+      setAgentPresets(result.presets ?? []);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to discover agents.";
       window.alert(msg);
       setDiscoveredAgents([]);
+      setAgentPresets([]);
     } finally {
       setImportLoading(false);
     }
@@ -1182,6 +1190,41 @@ const AgentCanvasPage = () => {
         setShowImportDialog(false);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to import agent.";
+        window.alert(msg);
+      }
+    },
+    [dispatch, project]
+  );
+
+  const handleDeployPreset = useCallback(
+    async (preset: AgentPreset) => {
+      if (!project) return;
+      const moltyTile = project.tiles.find((t) => t.role === "overseer");
+      const parentTileId = moltyTile?.id ?? null;
+      try {
+        const deployResult = await deployClawBuilderAgent(project.id, {
+          name: preset.name,
+          slug: preset.id,
+          parentTileId,
+        });
+        const agent: DiscoveredAgent = {
+          slug: deployResult.slug,
+          profileName: preset.name,
+          stateDir: deployResult.clawMeta.stateDir,
+          gatewayPort: deployResult.clawMeta.gatewayPort,
+          gatewayToken: deployResult.clawMeta.gatewayToken ?? null,
+          serviceName: deployResult.clawMeta.serviceName ?? null,
+          hasSoulFile: true,
+        };
+        const importResult = await importClawBuilderAgent(
+          project.id,
+          agent,
+          parentTileId
+        );
+        dispatch({ type: "loadStore", store: importResult.store });
+        setShowImportDialog(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to deploy agent.";
         window.alert(msg);
       }
     },
@@ -1451,6 +1494,56 @@ const AgentCanvasPage = () => {
     });
   }, [dispatch, project]);
 
+  // --- Pod handlers ---
+  const handleCreatePod = useCallback(() => {
+    if (!project) return;
+    const existingPods = project.pods ?? [];
+    const colorIndex = existingPods.length % POD_COLORS.length;
+    const podSize = { width: 280, height: 120 }; // matches POD_NODE_SIZE in CanvasFlow
+    const nextPosition = computeNewTilePosition(podSize);
+    const pod: Pod = {
+      id: crypto.randomUUID(),
+      name: `Pod ${existingPods.length + 1}`,
+      color: POD_COLORS[colorIndex],
+      tileIds: [],
+      assignedSubProjectId: null,
+      position: nextPosition,
+      createdAt: Date.now(),
+    };
+    dispatch({ type: "addPod", projectId: project.id, pod });
+  }, [computeNewTilePosition, dispatch, project]);
+
+  const handlePodMove = useCallback((podId: string, position: { x: number; y: number }) => {
+    if (!project) return;
+    dispatch({ type: "updatePod", projectId: project.id, podId, patch: { position } });
+  }, [dispatch, project]);
+
+  const handlePodNameChange = useCallback((podId: string, name: string) => {
+    if (!project) return;
+    dispatch({ type: "updatePod", projectId: project.id, podId, patch: { name } });
+  }, [dispatch, project]);
+
+  const handlePodColorChange = useCallback((podId: string, color: string) => {
+    if (!project) return;
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) return;
+    dispatch({ type: "updatePod", projectId: project.id, podId, patch: { color } });
+  }, [dispatch, project]);
+
+  const handleDeletePod = useCallback((podId: string) => {
+    if (!project) return;
+    dispatch({ type: "removePod", projectId: project.id, podId });
+  }, [dispatch, project]);
+
+  const handlePodAssignSubProject = useCallback((podId: string, subProjectId: string | null) => {
+    if (!project) return;
+    dispatch({ type: "updatePod", projectId: project.id, podId, patch: { assignedSubProjectId: subProjectId } });
+  }, [dispatch, project]);
+
+  const handleAddTileToPod = useCallback((tileId: string, podId: string) => {
+    if (!project) return;
+    dispatch({ type: "addTileToPod", projectId: project.id, tileId, podId });
+  }, [dispatch, project]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden">
       <CanvasFlow
@@ -1459,7 +1552,7 @@ const AgentCanvasPage = () => {
         transform={state.canvas}
         viewportRef={viewportRef}
         selectedTileId={state.selectedTileId}
-        canSend={status === "connected"}
+        canSend
         models={mergedModels}
         resolveModelsForTile={resolveModelsForTile}
         getStatusForTile={getStatusForTile}
@@ -1474,6 +1567,13 @@ const AgentCanvasPage = () => {
         onSubProjectMove={handleSubProjectMove}
         onSubProjectNameChange={handleSubProjectNameChange}
         onDeleteSubProject={handleDeleteSubProject}
+        pods={project?.pods ?? []}
+        onPodMove={handlePodMove}
+        onPodNameChange={handlePodNameChange}
+        onPodColorChange={handlePodColorChange}
+        onDeletePod={handleDeletePod}
+        onPodAssignSubProject={handlePodAssignSubProject}
+        onAddTileToPod={handleAddTileToPod}
         onAgentSwap={handleAgentSwap}
         onSelectTile={(id) => dispatch({ type: "selectTile", tileId: id })}
         onMoveTile={(id, position) =>
@@ -1543,13 +1643,17 @@ const AgentCanvasPage = () => {
         onUpdateTransform={(patch) => dispatch({ type: "setCanvas", patch })}
       />
 
-      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col gap-4 p-6">
-        <div className="pointer-events-auto mx-auto w-full max-w-6xl">
+      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col gap-4 p-6 pt-24">
+        <div className="pointer-events-auto w-full">
           <HeaderBar
-            projects={state.projects.map((entry) => ({ id: entry.id, name: entry.name }))}
+            projects={state.projects.map((entry) => ({ id: entry.id, name: entry.name, tileCount: entry.tiles.length }))}
             activeProjectId={state.activeProjectId}
             status={status}
+            reconnecting={reconnecting}
+            gatewayUrl={gatewayUrl}
             scrumConnected={scrumConnected}
+            canUndo={canUndo}
+            canRedo={canRedo}
             hasTaskBoard={Boolean(project?.taskBoard)}
             onCreateTaskBoard={handleCreateTaskBoard}
             onCreateSubProject={() => {
@@ -1579,6 +1683,10 @@ const AgentCanvasPage = () => {
             onImportAgent={handleImportAgent}
             onCreateDiscordChannel={handleCreateDiscordChannel}
             canCreateDiscordChannel={Boolean(project && project.tiles.length > 0)}
+            onReconnect={() => void gatewayConnect()}
+            onUndo={() => dispatch({ type: "undo" })}
+            onRedo={() => dispatch({ type: "redo" })}
+            onCreatePod={handleCreatePod}
           />
         </div>
 
@@ -1695,44 +1803,79 @@ const AgentCanvasPage = () => {
                 </div>
                 {importLoading ? (
                   <div className="text-xs text-slate-500">Discovering agents...</div>
-                ) : discoveredAgents.length === 0 ? (
-                  <div className="text-xs text-slate-500">
-                    No agents found. Use{" "}
-                    <a
-                      href="http://127.0.0.1:3779/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-semibold text-violet-600 underline hover:text-violet-700"
-                    >
-                      Agent Builder
-                    </a>{" "}
-                    to create agents first.
-                  </div>
                 ) : (
-                  <div className="flex flex-col gap-2">
-                    {discoveredAgents.map((agent) => (
-                      <div
-                        key={agent.slug}
-                        className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white/80 px-4 py-3"
-                      >
-                        <div>
-                          <div className="text-sm font-semibold text-slate-800">
-                            {agent.profileName}
+                  <div className="flex flex-col gap-3">
+                    {discoveredAgents.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">Deployed Agents</div>
+                        {discoveredAgents.map((agent) => (
+                          <div
+                            key={agent.slug}
+                            className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white/80 px-4 py-3"
+                          >
+                            <div>
+                              <div className="text-sm font-semibold text-slate-800">
+                                {agent.profileName}
+                              </div>
+                              <div className="text-xs text-slate-500">
+                                {agent.gatewayPort ? `Port ${agent.gatewayPort}` : "PersonaBuilder"} &middot; {agent.slug}
+                                {agent.serviceName ? ` · ${agent.serviceName}` : ""}
+                              </div>
+                            </div>
+                            <button
+                              className="rounded-full bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-700"
+                              type="button"
+                              onClick={() => void handleImportAgentSelect(agent)}
+                            >
+                              Import
+                            </button>
                           </div>
-                          <div className="text-xs text-slate-500">
-                            {agent.gatewayPort ? `Port ${agent.gatewayPort}` : "PersonaBuilder"} &middot; {agent.slug}
-                            {agent.serviceName ? ` &middot; ${agent.serviceName}` : ""}
-                          </div>
-                        </div>
-                        <button
-                          className="rounded-full bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-700"
-                          type="button"
-                          onClick={() => void handleImportAgentSelect(agent)}
-                        >
-                          Import
-                        </button>
+                        ))}
                       </div>
-                    ))}
+                    ) : null}
+                    {agentPresets.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">Templates</div>
+                        {agentPresets
+                          .filter((p) => !discoveredAgents.some((a) => a.slug === p.id))
+                          .map((preset) => (
+                          <div
+                            key={preset.id}
+                            className="flex items-center justify-between rounded-2xl border border-dashed border-slate-300 bg-white/60 px-4 py-3"
+                          >
+                            <div>
+                              <div className="text-sm font-semibold text-slate-700">
+                                {preset.name}
+                              </div>
+                              <div className="text-xs text-slate-400">
+                                {preset.archetype} &middot; {preset.desc}
+                              </div>
+                            </div>
+                            <button
+                              className="rounded-full border border-violet-300 bg-violet-50 px-4 py-1.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
+                              type="button"
+                              onClick={() => void handleDeployPreset(preset)}
+                            >
+                              Deploy
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                    {discoveredAgents.length === 0 && agentPresets.length === 0 ? (
+                      <div className="text-xs text-slate-500">
+                        No agents found. Use{" "}
+                        <a
+                          href="http://127.0.0.1:3779/"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-violet-600 underline hover:text-violet-700"
+                        >
+                          Agent Builder
+                        </a>{" "}
+                        to create agents first.
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>

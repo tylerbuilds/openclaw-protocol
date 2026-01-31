@@ -22,10 +22,11 @@ import type {
 } from "@/features/canvas/state/store";
 import type { GatewayModelChoice } from "@/lib/gateway/models";
 import type { GatewayStatus } from "@/lib/gateway/GatewayClient";
-import type { TaskBoard, BoardTask, SubProject } from "@/lib/projects/types";
+import type { TaskBoard, BoardTask, SubProject, Pod } from "@/lib/projects/types";
 import { AgentTileNode, type AgentTileNodeData } from "./AgentTileNode";
 import { TaskBoardNode, type TaskBoardNodeData } from "./TaskBoardNode";
 import { ProjectFolderNode, type ProjectFolderNodeData } from "./ProjectFolderNode";
+import { PodNode, type PodNodeData } from "./PodNode";
 
 type CanvasFlowProps = {
   tiles: AgentTile[];
@@ -50,6 +51,15 @@ type CanvasFlowProps = {
   onSubProjectMove?: (id: string, position: TilePosition) => void;
   onSubProjectNameChange?: (id: string, name: string) => void;
   onDeleteSubProject?: (id: string) => void;
+  // Pods
+  pods?: Pod[];
+  onPodMove?: (id: string, position: TilePosition) => void;
+  onPodNameChange?: (id: string, name: string) => void;
+  onPodColorChange?: (id: string, color: string) => void;
+  onDeletePod?: (id: string) => void;
+  onPodAssignSubProject?: (podId: string, subProjectId: string | null) => void;
+  // Pod tile membership
+  onAddTileToPod?: (tileId: string, podId: string) => void;
   // Agent Swapping
   onAgentSwap?: (sourceId: string, targetId: string) => void;
   // Tile callbacks
@@ -72,6 +82,8 @@ type CanvasFlowProps = {
   onWorkflowUnassign: (id: string, workflowId: string) => void;
   onUpdateTransform: (patch: Partial<CanvasTransform>) => void;
 };
+
+const POD_NODE_SIZE = { width: 280, height: 120 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyNode = Node<any>;
@@ -97,6 +109,13 @@ const CanvasFlowInner = ({
   onSubProjectMove,
   onSubProjectNameChange,
   onDeleteSubProject,
+  pods,
+  onPodMove,
+  onPodNameChange,
+  onPodColorChange,
+  onDeletePod,
+  onPodAssignSubProject,
+  onAddTileToPod,
   onAgentSwap,
   onSelectTile,
   onMoveTile,
@@ -122,6 +141,7 @@ const CanvasFlowInner = ({
       agentTile: AgentTileNode,
       taskBoard: TaskBoardNode,
       projectFolder: ProjectFolderNode,
+      pod: PodNode,
     }),
     []
   );
@@ -154,6 +174,12 @@ const CanvasFlowInner = ({
     onSubProjectNameChange,
     onDeleteSubProject,
     onAgentSwap,
+    onAddTileToPod,
+    onPodMove,
+    onPodNameChange,
+    onPodColorChange,
+    onDeletePod,
+    onPodAssignSubProject,
   });
 
   useEffect(() => {
@@ -184,6 +210,12 @@ const CanvasFlowInner = ({
       onSubProjectNameChange,
       onDeleteSubProject,
       onAgentSwap,
+      onAddTileToPod,
+      onPodMove,
+      onPodNameChange,
+      onPodColorChange,
+      onDeletePod,
+      onPodAssignSubProject,
     };
   }, [
     onMoveTile,
@@ -212,6 +244,12 @@ const CanvasFlowInner = ({
     onSubProjectNameChange,
     onDeleteSubProject,
     onAgentSwap,
+    onAddTileToPod,
+    onPodMove,
+    onPodNameChange,
+    onPodColorChange,
+    onDeletePod,
+    onPodAssignSubProject,
   ]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<AnyNode>([]);
@@ -277,9 +315,49 @@ const CanvasFlowInner = ({
     return edges;
   }, [subProjects, tileIds]);
 
+  const podProjectEdges = useMemo<Edge[]>(() => {
+    if (!pods || !subProjects) return [];
+    const edges: Edge[] = [];
+    for (const pod of pods) {
+      if (!pod.assignedSubProjectId) continue;
+      const sp = subProjects.find((s) => s.id === pod.assignedSubProjectId);
+      if (!sp) continue;
+      edges.push({
+        id: `pod-sp-${pod.id}-${sp.id}`,
+        source: `pod-${pod.id}`,
+        target: `folder-${sp.id}`,
+        type: "smoothstep",
+        animated: false,
+        style: { stroke: "#14b8a6", strokeWidth: 1.5, strokeDasharray: "6 3" },
+        markerEnd: { type: MarkerType.ArrowClosed, color: "#14b8a6" },
+      });
+    }
+    return edges;
+  }, [pods, subProjects]);
+
+  const podMemberEdges = useMemo<Edge[]>(() => {
+    if (!pods) return [];
+    const edges: Edge[] = [];
+    for (const pod of pods) {
+      const podNodeId = `pod-${pod.id}`;
+      for (const tileId of pod.tileIds) {
+        if (!tileIds.has(tileId)) continue;
+        edges.push({
+          id: `pod-member-${pod.id}-${tileId}`,
+          source: tileId,
+          target: podNodeId,
+          type: "smoothstep",
+          animated: false,
+          style: { stroke: pod.color, strokeWidth: 1.5, opacity: 0.5 },
+        });
+      }
+    }
+    return edges;
+  }, [pods, tileIds]);
+
   const allEdges = useMemo(
-    () => [...hierarchyEdges, ...assignmentEdges, ...subProjectEdges],
-    [hierarchyEdges, assignmentEdges, subProjectEdges]
+    () => [...hierarchyEdges, ...assignmentEdges, ...subProjectEdges, ...podProjectEdges, ...podMemberEdges],
+    [hierarchyEdges, assignmentEdges, subProjectEdges, podProjectEdges, podMemberEdges]
   );
 
   // --- Node size helpers ---
@@ -357,6 +435,7 @@ const CanvasFlowInner = ({
     // Task Board node
     if (taskBoard) {
       const boardNodeId = `board-${taskBoard.id}`;
+      // eslint-disable-next-line react-hooks/refs
       tileNodes.push({
         id: boardNodeId,
         type: "taskBoard",
@@ -381,6 +460,7 @@ const CanvasFlowInner = ({
     if (subProjects) {
       for (const sp of subProjects) {
         const folderNodeId = `folder-${sp.id}`;
+        // eslint-disable-next-line react-hooks/refs
         tileNodes.push({
           id: folderNodeId,
           type: "projectFolder",
@@ -398,6 +478,49 @@ const CanvasFlowInner = ({
       }
     }
 
+    // Pod nodes
+    if (pods) {
+      const subProjectList = (subProjects ?? []).map((sp) => ({ id: sp.id, name: sp.name }));
+      for (const pod of pods) {
+        const podNodeId = `pod-${pod.id}`;
+        const assignedSp = pod.assignedSubProjectId
+          ? subProjects?.find((sp) => sp.id === pod.assignedSubProjectId)
+          : null;
+        const memberTiles = pod.tileIds
+            .map((id) => tiles.find((t) => t.id === id))
+            .filter((t): t is AgentTile => t !== undefined);
+        const memberStatuses = {
+            idle: memberTiles.filter((t) => t.status === "idle").length,
+            running: memberTiles.filter((t) => t.status === "running").length,
+            error: memberTiles.filter((t) => t.status === "error").length,
+          };
+        // eslint-disable-next-line react-hooks/refs
+        tileNodes.push({
+          id: podNodeId,
+          type: "pod",
+          position: pod.position,
+          dragHandle: "[data-drag-handle]",
+          data: {
+            podId: pod.id,
+            name: pod.name,
+            color: pod.color,
+            memberCount: pod.tileIds.filter((id) => tileIds.has(id)).length,
+            assignedSubProjectId: pod.assignedSubProjectId ?? null,
+            assignedSubProjectName: assignedSp?.name ?? null,
+            memberStatuses,
+            subProjects: subProjectList,
+            onNameChange: (name: string) =>
+              handlersRef.current.onPodNameChange?.(pod.id, name),
+            onColorChange: (color: string) =>
+              handlersRef.current.onPodColorChange?.(pod.id, color),
+            onDelete: () => handlersRef.current.onDeletePod?.(pod.id),
+            onAssignSubProject: (subProjectId: string | null) =>
+              handlersRef.current.onPodAssignSubProject?.(pod.id, subProjectId),
+          } satisfies PodNodeData,
+        });
+      }
+    }
+
     return tileNodes;
   }, [
     allTilesSummary,
@@ -405,6 +528,7 @@ const CanvasFlowInner = ({
     commitNodeSize,
     getStatusForTile,
     models,
+    pods,
     projectId,
     resolveModelsForTile,
     subProjects,
@@ -453,37 +577,64 @@ const CanvasFlowInner = ({
       // Route to correct handler based on node type
       if (node.type === "taskBoard") {
         handlersRef.current.onTaskBoardMove?.(node.position);
+      } else if (node.type === "pod") {
+        const podId = node.id.replace("pod-", "");
+        handlersRef.current.onPodMove?.(podId, node.position);
       } else if (node.type === "projectFolder") {
         const spId = node.id.replace("folder-", "");
         handlersRef.current.onSubProjectMove?.(spId, node.position);
       } else {
-        // Agent tile - check for swap overlap
-        if (handlersRef.current.onAgentSwap && node.type === "agentTile") {
+        // Agent tile - check for pod overlap first, then swap overlap
+        if (node.type === "agentTile") {
           const draggedRect = {
             x: node.position.x,
             y: node.position.y,
             w: (node.width as number) ?? 300,
             h: (node.height as number) ?? 400,
           };
-          for (const tile of tiles) {
-            if (tile.id === node.id) continue;
-            const tileRect = {
-              x: tile.position.x,
-              y: tile.position.y,
-              w: tile.size.width,
-              h: tile.size.height,
-            };
-            const overlapX = draggedRect.x < tileRect.x + tileRect.w && draggedRect.x + draggedRect.w > tileRect.x;
-            const overlapY = draggedRect.y < tileRect.y + tileRect.h && draggedRect.y + draggedRect.h > tileRect.y;
-            if (overlapX && overlapY) {
-              const origin = dragOriginsRef.current.get(node.id);
-              handlersRef.current.onAgentSwap(node.id, tile.id);
-              // Snap back to original position
-              if (origin) {
-                onMoveTile(node.id, origin);
+
+          // Check overlap with pod nodes
+          if (handlersRef.current.onAddTileToPod && pods) {
+            for (const pod of pods) {
+              const podRect = {
+                x: pod.position.x,
+                y: pod.position.y,
+                w: POD_NODE_SIZE.width,
+                h: POD_NODE_SIZE.height,
+              };
+              const overlapX = draggedRect.x < podRect.x + podRect.w && draggedRect.x + draggedRect.w > podRect.x;
+              const overlapY = draggedRect.y < podRect.y + podRect.h && draggedRect.y + draggedRect.h > podRect.y;
+              if (overlapX && overlapY) {
+                handlersRef.current.onAddTileToPod(node.id, pod.id);
+                onMoveTile(node.id, node.position);
+                dragOriginsRef.current.delete(node.id);
+                return;
               }
-              dragOriginsRef.current.delete(node.id);
-              return;
+            }
+          }
+
+          // Check for agent swap overlap
+          if (handlersRef.current.onAgentSwap) {
+            for (const tile of tiles) {
+              if (tile.id === node.id) continue;
+              const tileRect = {
+                x: tile.position.x,
+                y: tile.position.y,
+                w: tile.size.width,
+                h: tile.size.height,
+              };
+              const overlapX = draggedRect.x < tileRect.x + tileRect.w && draggedRect.x + draggedRect.w > tileRect.x;
+              const overlapY = draggedRect.y < tileRect.y + tileRect.h && draggedRect.y + draggedRect.h > tileRect.y;
+              if (overlapX && overlapY) {
+                const origin = dragOriginsRef.current.get(node.id);
+                handlersRef.current.onAgentSwap(node.id, tile.id);
+                // Snap back to original position
+                if (origin) {
+                  onMoveTile(node.id, origin);
+                }
+                dragOriginsRef.current.delete(node.id);
+                return;
+              }
             }
           }
         }
@@ -491,7 +642,7 @@ const CanvasFlowInner = ({
       }
       dragOriginsRef.current.delete(node.id);
     },
-    [onMoveTile, tiles]
+    [onMoveTile, pods, tiles]
   );
 
   const handleNodeClick = useCallback(

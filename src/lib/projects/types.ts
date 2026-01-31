@@ -26,6 +26,18 @@ export type TaskBoard = {
   tasks: BoardTask[];
 };
 
+// ---------- Agent Pods ----------
+
+export type Pod = {
+  id: string;
+  name: string;
+  color: string;
+  tileIds: string[];
+  assignedSubProjectId?: string | null;
+  position: { x: number; y: number };
+  createdAt: number;
+};
+
 // ---------- Sub-Project Folders ----------
 
 export type SubProject = {
@@ -99,6 +111,7 @@ export type Project = {
   tiles: ProjectTile[];
   taskBoard?: TaskBoard | null;
   subProjects?: SubProject[];
+  pods?: Pod[];
 };
 
 export type ProjectsStore = {

@@ -22,6 +22,7 @@ const formatGatewayError = (error: unknown) => {
 export type GatewayConnectionState = {
   client: GatewayClient;
   status: GatewayStatus;
+  reconnecting: boolean;
   gatewayUrl: string;
   token: string;
   error: string | null;
@@ -32,15 +33,37 @@ export type GatewayConnectionState = {
   clearError: () => void;
 };
 
+const RECONNECT_BASE_DELAY = 1000;
+const RECONNECT_MAX_DELAY = 30000;
+const RECONNECT_MAX_ATTEMPTS = 20;
+
 export const useGatewayConnection = (): GatewayConnectionState => {
   const [client] = useState(() => new GatewayClient());
-  const didAutoConnect = useRef(false);
 
   const [gatewayUrl, setGatewayUrl] = useState(DEFAULT_GATEWAY_URL);
   const [token, setToken] = useState("");
   const [status, setStatus] = useState<GatewayStatus>("disconnected");
   const [error, setError] = useState<string | null>(null);
   const [configLoaded, setConfigLoaded] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const intentionalDisconnectRef = useRef(false);
+  const didAutoConnect = useRef(false);
+  const gatewayUrlRef = useRef(gatewayUrl);
+  const tokenRef = useRef(token);
+  gatewayUrlRef.current = gatewayUrl;
+  tokenRef.current = token;
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
+    setReconnecting(false);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -72,22 +95,8 @@ export const useGatewayConnection = (): GatewayConnectionState => {
     };
   }, []);
 
-  useEffect(() => {
-    return client.onStatus((nextStatus) => {
-      setStatus(nextStatus);
-      if (nextStatus !== "connecting") {
-        setError(null);
-      }
-    });
-  }, [client]);
-
-  useEffect(() => {
-    return () => {
-      client.disconnect();
-    };
-  }, [client]);
-
   const connect = useCallback(async () => {
+    intentionalDisconnectRef.current = false;
     setError(null);
     try {
       await client.connect({ gatewayUrl, token });
@@ -95,6 +104,49 @@ export const useGatewayConnection = (): GatewayConnectionState => {
       setError(formatGatewayError(err));
     }
   }, [client, gatewayUrl, token]);
+
+  const scheduleReconnect = useCallback(() => {
+    if (intentionalDisconnectRef.current) return;
+    const attempt = reconnectAttemptsRef.current;
+    if (attempt >= RECONNECT_MAX_ATTEMPTS) {
+      setReconnecting(false);
+      setError("Auto-reconnect failed. Click Reconnect to try again.");
+      return;
+    }
+    const baseDelay = Math.min(RECONNECT_BASE_DELAY * Math.pow(2, attempt), RECONNECT_MAX_DELAY);
+    const jitter = baseDelay * 0.2 * Math.random();
+    const delay = baseDelay + jitter;
+    reconnectAttemptsRef.current = attempt + 1;
+    setReconnecting(true);
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      // The onStatus("disconnected") handler triggers scheduleReconnect automatically,
+      // so we only swallow the error here to avoid an unhandled rejection.
+      void client.connect({ gatewayUrl: gatewayUrlRef.current, token: tokenRef.current }).catch(() => {});
+    }, delay);
+  }, [client]);
+
+  useEffect(() => {
+    const unsubscribe = client.onStatus((nextStatus) => {
+      setStatus(nextStatus);
+      if (nextStatus === "connected") {
+        clearReconnectTimer();
+        setError(null);
+      } else if (nextStatus === "disconnected" && !intentionalDisconnectRef.current) {
+        scheduleReconnect();
+      }
+    });
+    return () => {
+      unsubscribe();
+      clearReconnectTimer();
+    };
+  }, [client, clearReconnectTimer, scheduleReconnect]);
+
+  useEffect(() => {
+    return () => {
+      client.disconnect();
+    };
+  }, [client]);
 
   useEffect(() => {
     if (didAutoConnect.current) return;
@@ -105,17 +157,26 @@ export const useGatewayConnection = (): GatewayConnectionState => {
   }, [connect, configLoaded, gatewayUrl]);
 
   const disconnect = useCallback(() => {
+    intentionalDisconnectRef.current = true;
+    clearReconnectTimer();
     setError(null);
     client.disconnect();
-  }, [client]);
+  }, [client, clearReconnectTimer]);
 
   const clearError = useCallback(() => {
     setError(null);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      clearReconnectTimer();
+    };
+  }, [clearReconnectTimer]);
+
   return {
     client,
     status,
+    reconnecting,
     gatewayUrl,
     token,
     error,

@@ -252,8 +252,16 @@ export type DiscoveredAgent = {
   hasSoulFile?: boolean;
 };
 
+export type AgentPreset = {
+  id: string;
+  name: string;
+  desc: string;
+  archetype: string;
+};
+
 export type DiscoverClawBuilderAgentsResult = {
   agents: DiscoveredAgent[];
+  presets?: AgentPreset[];
 };
 
 export type DeployClawBuilderAgentResult = {

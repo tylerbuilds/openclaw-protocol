@@ -1,11 +1,15 @@
 import type { GatewayStatus } from "@/lib/gateway/GatewayClient";
 
 type HeaderBarProps = {
-  projects: Array<{ id: string; name: string }>;
+  projects: Array<{ id: string; name: string; tileCount?: number }>;
   activeProjectId: string | null;
   status: GatewayStatus;
+  reconnecting?: boolean;
+  gatewayUrl?: string;
   scrumConnected?: boolean;
   hasTaskBoard?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
   onProjectChange: (projectId: string) => void;
   onCreateProject: () => void;
   onOpenProject: () => void;
@@ -16,6 +20,10 @@ type HeaderBarProps = {
   canCreateDiscordChannel: boolean;
   onCreateTaskBoard?: () => void;
   onCreateSubProject?: () => void;
+  onCreatePod?: () => void;
+  onReconnect?: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
 };
 
 const statusDotStyles: Record<GatewayStatus, string> = {
@@ -30,12 +38,18 @@ const statusLabel: Record<GatewayStatus, string> = {
   connected: "Connected",
 };
 
+const reconnectingDotStyle = "bg-amber-400 animate-pulse";
+
 export const HeaderBar = ({
   projects,
   activeProjectId,
   status,
+  reconnecting,
+  gatewayUrl,
   scrumConnected,
   hasTaskBoard,
+  canUndo,
+  canRedo,
   onProjectChange,
   onCreateProject,
   onOpenProject,
@@ -46,12 +60,25 @@ export const HeaderBar = ({
   canCreateDiscordChannel,
   onCreateTaskBoard,
   onCreateSubProject,
+  onCreatePod,
+  onReconnect,
+  onUndo,
+  onRedo,
 }: HeaderBarProps) => {
   const hasProjects = projects.length > 0;
   return (
-    <div className="glass-panel px-6 py-4">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4">
-        <div className="flex min-w-0 items-center gap-3">
+    <div className="glass-panel-modern fixed top-0 left-0 z-50 w-full rounded-none border-b border-white/20 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-xl">
+      <div className="mx-auto grid max-w-[1920px] grid-cols-[auto_1fr_auto] items-center gap-6">
+        <div className="flex items-center gap-3">
+          <button
+            className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full border border-slate-300 bg-white/80 text-lg font-bold text-slate-600 shadow-sm transition hover:border-slate-400 hover:bg-white"
+            type="button"
+            onClick={onCreateProject}
+            title="New Workspace"
+            aria-label="New Workspace"
+          >
+            +
+          </button>
           {hasProjects ? (
             <div className="relative">
               <select
@@ -67,7 +94,7 @@ export const HeaderBar = ({
                 ) : null}
                 {projects.map((project) => (
                   <option key={project.id} value={project.id}>
-                    {project.name}
+                    {project.name}{project.tileCount != null ? ` (${project.tileCount})` : ""}
                   </option>
                 ))}
               </select>
@@ -81,13 +108,49 @@ export const HeaderBar = ({
         </div>
 
         <div className="flex items-center justify-center gap-2">
-          <div className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/70 px-3 py-1 text-xs font-semibold uppercase text-slate-600">
+          {onUndo ? (
+            <button
+              className="rounded-full border border-slate-200 bg-white/70 px-2.5 py-1 text-[10px] font-semibold uppercase text-slate-600 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo"
+              aria-label="Undo"
+            >
+              Undo
+            </button>
+          ) : null}
+          {onRedo ? (
+            <button
+              className="rounded-full border border-slate-200 bg-white/70 px-2.5 py-1 text-[10px] font-semibold uppercase text-slate-600 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo"
+              aria-label="Redo"
+            >
+              Redo
+            </button>
+          ) : null}
+          <div
+            className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/70 px-3 py-1 text-xs font-semibold uppercase text-slate-600"
+            title={gatewayUrl ? `Gateway: ${gatewayUrl}` : undefined}
+          >
             <span
-              className={`h-2 w-2 rounded-full ${statusDotStyles[status]}`}
+              className={`h-2 w-2 rounded-full ${reconnecting ? reconnectingDotStyle : statusDotStyles[status]}`}
               aria-hidden="true"
             />
-            {statusLabel[status]}
+            {reconnecting ? "Reconnecting" : statusLabel[status]}
           </div>
+          {status === "disconnected" && !reconnecting && onReconnect ? (
+            <button
+              className="rounded-full border border-slate-300 bg-white/70 px-2.5 py-1 text-[10px] font-semibold uppercase text-slate-600 transition hover:bg-white"
+              type="button"
+              onClick={onReconnect}
+            >
+              Reconnect
+            </button>
+          ) : null}
           {scrumConnected !== undefined && (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/70 px-2.5 py-1 text-[10px] font-semibold uppercase text-slate-500">
               <span
@@ -99,9 +162,9 @@ export const HeaderBar = ({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-end gap-3">
           <button
-            className="rounded-full bg-[var(--accent-strong)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
+            className="btn-primary"
             type="button"
             onClick={onNewAgent}
             disabled={!activeProjectId}
@@ -109,35 +172,71 @@ export const HeaderBar = ({
             New Agent
           </button>
           <button
-            className="rounded-full border border-violet-300 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-60"
+            className="btn-secondary text-violet-700 border-violet-200 bg-violet-50/50 hover:bg-violet-50 hover:border-violet-300"
             type="button"
             onClick={onImportAgent}
             disabled={!activeProjectId}
           >
             Import Agent
           </button>
-          {!hasTaskBoard && onCreateTaskBoard ? (
-            <button
-              className="rounded-full border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-60"
-              type="button"
-              onClick={onCreateTaskBoard}
-              disabled={!activeProjectId}
-            >
-              Task Board
-            </button>
-          ) : null}
-          {onCreateSubProject ? (
-            <button
-              className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
-              type="button"
-              onClick={onCreateSubProject}
-              disabled={!activeProjectId}
-            >
-              New Project
-            </button>
-          ) : null}
+          <details className="relative">
+            <summary className="btn-secondary h-10 gap-2 px-4 [&::-webkit-details-marker]:hidden">
+              Canvas
+              <span className="text-xs font-semibold text-slate-400">v</span>
+            </summary>
+            <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-slate-200 bg-white/95 p-2 text-sm shadow-xl z-20">
+              {!hasTaskBoard && onCreateTaskBoard ? (
+                <button
+                  className="flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  type="button"
+                  onClick={(event) => {
+                    onCreateTaskBoard();
+                    const details = event.currentTarget.closest(
+                      "details"
+                    ) as HTMLDetailsElement | null;
+                    if (details) details.open = false;
+                  }}
+                  disabled={!activeProjectId}
+                >
+                  Task Board
+                </button>
+              ) : null}
+              {onCreateSubProject ? (
+                <button
+                  className="flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  type="button"
+                  onClick={(event) => {
+                    onCreateSubProject();
+                    const details = event.currentTarget.closest(
+                      "details"
+                    ) as HTMLDetailsElement | null;
+                    if (details) details.open = false;
+                  }}
+                  disabled={!activeProjectId}
+                >
+                  New Project
+                </button>
+              ) : null}
+              {onCreatePod ? (
+                <button
+                  className="flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  type="button"
+                  onClick={(event) => {
+                    onCreatePod();
+                    const details = event.currentTarget.closest(
+                      "details"
+                    ) as HTMLDetailsElement | null;
+                    if (details) details.open = false;
+                  }}
+                  disabled={!activeProjectId}
+                >
+                  New Pod
+                </button>
+              ) : null}
+            </div>
+          </details>
           <a
-            className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-700 transition hover:bg-amber-100"
+            className="btn-secondary text-amber-700 border-amber-200 bg-amber-50/50 hover:bg-amber-50 hover:border-amber-300"
             href="http://127.0.0.1:3779/"
             target="_blank"
             rel="noopener noreferrer"
@@ -145,24 +244,11 @@ export const HeaderBar = ({
             Agent Builder
           </a>
           <details className="relative">
-            <summary className="flex h-10 items-center gap-2 rounded-full border border-slate-300 bg-white/80 px-4 text-sm font-semibold text-slate-700 transition hover:border-slate-400 [&::-webkit-details-marker]:hidden">
+            <summary className="btn-secondary h-10 gap-2 px-4 [&::-webkit-details-marker]:hidden">
               Workspaces
-              <span className="text-xs font-semibold text-slate-500">v</span>
+              <span className="text-xs font-semibold text-slate-400">v</span>
             </summary>
-            <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white/95 p-2 text-sm shadow-xl">
-              <button
-                className="flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
-                type="button"
-                onClick={(event) => {
-                  onCreateProject();
-                  const details = event.currentTarget.closest(
-                    "details"
-                  ) as HTMLDetailsElement | null;
-                  if (details) details.open = false;
-                }}
-              >
-                New Workspace
-              </button>
+            <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white/95 p-2 text-sm shadow-xl z-20">
               <button
                 className="flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
                 type="button"

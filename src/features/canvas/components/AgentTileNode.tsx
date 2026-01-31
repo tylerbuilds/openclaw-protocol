@@ -59,8 +59,22 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
     onResizeEnd,
   } = data;
 
+  const isSelected = selected;
+  const statusGlow =
+    tile.status === "running"
+      ? "shadow-emerald-500/30 ring-1 ring-emerald-500/20"
+      : tile.status === "error"
+        ? "shadow-rose-500/30 ring-1 ring-rose-500/20"
+        : tile.role === "overseer"
+          ? "shadow-amber-500/30 ring-1 ring-amber-500/20"
+          : "shadow-slate-500/10";
+
   return (
-    <div className="h-full w-full">
+    <div
+      className={`glass-panel-modern h-full w-full rounded-3xl transition-all duration-300 ease-out hover:-translate-y-1 hover:scale-[1.01] ${
+        isSelected ? "shadow-xl shadow-emerald-400/20 ring-2 ring-emerald-400" : `shadow-lg ${statusGlow}`
+      }`}
+    >
       <Handle
         type="source"
         position={Position.Right}

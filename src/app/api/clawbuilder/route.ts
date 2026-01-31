@@ -129,8 +129,11 @@ const discoverAgents = (): DiscoveredAgent[] => {
 
 export async function GET() {
   try {
-    const agents = discoverAgents();
-    return NextResponse.json({ agents });
+    const [agents, presets] = await Promise.all([
+      discoverAgents(),
+      fetchPresets(),
+    ]);
+    return NextResponse.json({ agents, presets });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to discover ClawBuilder agents.";
@@ -146,8 +149,28 @@ type DeployPayload = {
   parentTileId?: string | null;
 };
 
-const CLAWBUILDER_URL =
-  process.env.CLAWBUILDER_URL ?? "http://127.0.0.1:3778";
+const PERSONABUILDER_URL =
+  process.env.CLAWBUILDER_URL ?? "http://127.0.0.1:3779";
+
+export type AgentPreset = {
+  id: string;
+  name: string;
+  desc: string;
+  archetype: string;
+};
+
+const fetchPresets = async (): Promise<AgentPreset[]> => {
+  try {
+    const res = await fetch(`${PERSONABUILDER_URL}/api/presets`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ok?: boolean; presets?: AgentPreset[] };
+    return Array.isArray(data.presets) ? data.presets : [];
+  } catch {
+    return [];
+  }
+};
 
 export async function POST(request: Request) {
   try {
@@ -161,7 +184,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const deployRes = await fetch(`${CLAWBUILDER_URL}/api/deploy`, {
+    const deployRes = await fetch(`${PERSONABUILDER_URL}/api/deploy`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, slug }),

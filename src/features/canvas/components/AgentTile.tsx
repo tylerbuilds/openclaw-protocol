@@ -1555,7 +1555,7 @@ export const AgentTile = ({
         <div className="mt-2 flex items-end gap-2">
           <div className="relative">
             <button
-              className="nodrag flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-600 hover:bg-white"
+              className="nodrag flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white/80 text-slate-600 transition active:scale-95 hover:bg-white"
               type="button"
               data-testid="agent-options-toggle"
               aria-label="Agent options"
@@ -1591,14 +1591,14 @@ export const AgentTile = ({
             }}
             placeholder="type a message"
           />
-          <button
-            className="rounded-full bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-400"
-            type="button"
-            onClick={() => onSend(tile.draft)}
-            disabled={!canSend || tile.status === "running" || !tile.draft.trim()}
-          >
-            Send
-          </button>
+            <button
+              className="rounded-full bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-400"
+              type="button"
+              onClick={() => onSend(tile.draft)}
+              disabled={!canSend || tile.status === "running" || !tile.draft.trim()}
+            >
+              Send
+            </button>
         </div>
       </div>
 
