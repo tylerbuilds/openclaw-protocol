@@ -60,6 +60,12 @@ export type ProjectTileClawMeta = {
   gatewayPort: number;
   gatewayToken?: string | null;
   serviceName?: string | null;
+  dmPolicy?: string | null;
+  groupPolicy?: string | null;
+  streamMode?: string | null;
+  hooksEnabled?: boolean | null;
+  compactionMode?: string | null;
+  maxConcurrent?: number | null;
 };
 
 export type ProjectTile = {
@@ -142,6 +148,12 @@ export type ProjectTileCreatePayload = {
   model?: string | null;
   telegramBotToken?: string | null;
   serviceName?: string | null;
+  dmPolicy?: string | null;
+  groupPolicy?: string | null;
+  streamMode?: string | null;
+  hooksEnabled?: boolean | null;
+  compactionMode?: string | null;
+  maxConcurrent?: number | null;
 };
 
 export type ProjectTileCreateResult = {

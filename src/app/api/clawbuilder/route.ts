@@ -22,6 +22,12 @@ export type DiscoveredAgent = {
   personaSource?: string | null;
   defaultModel?: string | null;
   telegramBotToken?: string | null;
+  dmPolicy?: string | null;
+  groupPolicy?: string | null;
+  streamMode?: string | null;
+  hooksEnabled?: boolean | null;
+  compactionMode?: string | null;
+  maxConcurrent?: number | null;
 };
 
 type AgentConfig = {
@@ -30,8 +36,9 @@ type AgentConfig = {
   persona?: { source?: string };
   // clawbuilder format
   meta?: { profile?: string; createdBy?: string };
-  agents?: { defaults?: { model?: string } };
-  channels?: { telegram?: { botToken?: string } };
+  agents?: { defaults?: { model?: string; compaction?: { mode?: string }; maxConcurrent?: number } };
+  channels?: { telegram?: { botToken?: string; dmPolicy?: string; groupPolicy?: string; streamMode?: string } };
+  hooks?: { internal?: { enabled?: boolean } };
   // shared
   gateway?: { port?: number; auth?: { token?: string } };
   service?: { name?: string };
@@ -59,7 +66,8 @@ const readAgentConfig = (dir: string): AgentConfig | null => {
       try {
         const raw = fs.readFileSync(configPath, "utf8");
         return JSON.parse(raw) as AgentConfig;
-      } catch {
+      } catch (err) {
+        logger.warn(`Malformed config at ${configPath}: ${err instanceof Error ? err.message : "parse error"}`);
         continue;
       }
     }
@@ -101,6 +109,12 @@ const discoverAgents = (): DiscoveredAgent[] => {
       personaSource: config.persona?.source ?? null,
       defaultModel: resolveDefaultModel(config),
       telegramBotToken: config.channels?.telegram?.botToken ?? null,
+      dmPolicy: config.channels?.telegram?.dmPolicy ?? null,
+      groupPolicy: config.channels?.telegram?.groupPolicy ?? null,
+      streamMode: config.channels?.telegram?.streamMode ?? null,
+      hooksEnabled: config.hooks?.internal?.enabled ?? null,
+      compactionMode: config.agents?.defaults?.compaction?.mode ?? null,
+      maxConcurrent: config.agents?.defaults?.maxConcurrent ?? null,
     });
   }
 
@@ -164,14 +178,24 @@ export async function POST(request: Request) {
         ? deployData.stateDir
         : path.join(os.homedir(), `${CLAWDBOT_DIR_PREFIX}${slug}`);
 
+    const gatewayToken =
+      typeof deployData?.gatewayToken === "string" ? deployData.gatewayToken : null;
+
     const clawMeta: ProjectTileClawMeta = {
       profileSlug: slug,
       stateDir,
       gatewayPort,
+      gatewayToken,
       serviceName:
         typeof deployData?.serviceName === "string"
           ? deployData.serviceName
           : null,
+      dmPolicy: typeof deployData?.dmPolicy === "string" ? deployData.dmPolicy : null,
+      groupPolicy: typeof deployData?.groupPolicy === "string" ? deployData.groupPolicy : null,
+      streamMode: typeof deployData?.streamMode === "string" ? deployData.streamMode : null,
+      hooksEnabled: typeof deployData?.hooksEnabled === "boolean" ? deployData.hooksEnabled : null,
+      compactionMode: typeof deployData?.compactionMode === "string" ? deployData.compactionMode : null,
+      maxConcurrent: typeof deployData?.maxConcurrent === "number" ? deployData.maxConcurrent : null,
     };
 
     return NextResponse.json({

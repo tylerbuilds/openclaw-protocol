@@ -124,6 +124,12 @@ export async function POST(
         gatewayPort: typeof body?.gatewayPort === "number" ? body.gatewayPort : 0,
         gatewayToken: typeof body?.gatewayToken === "string" ? body.gatewayToken : null,
         serviceName: typeof body?.serviceName === "string" ? body.serviceName : null,
+        dmPolicy: typeof body?.dmPolicy === "string" ? body.dmPolicy : null,
+        groupPolicy: typeof body?.groupPolicy === "string" ? body.groupPolicy : null,
+        streamMode: typeof body?.streamMode === "string" ? body.streamMode : null,
+        hooksEnabled: typeof body?.hooksEnabled === "boolean" ? body.hooksEnabled : null,
+        compactionMode: typeof body?.compactionMode === "string" ? body.compactionMode : null,
+        maxConcurrent: typeof body?.maxConcurrent === "number" ? body.maxConcurrent : null,
       };
     }
 

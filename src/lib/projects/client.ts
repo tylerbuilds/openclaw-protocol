@@ -243,6 +243,12 @@ export type DiscoveredAgent = {
   personaSource?: string | null;
   defaultModel?: string | null;
   telegramBotToken?: string | null;
+  dmPolicy?: string | null;
+  groupPolicy?: string | null;
+  streamMode?: string | null;
+  hooksEnabled?: boolean | null;
+  compactionMode?: string | null;
+  maxConcurrent?: number | null;
 };
 
 export type DiscoverClawBuilderAgentsResult = {
@@ -298,6 +304,12 @@ export const importClawBuilderAgent = async (
         model: agent.defaultModel || null,
         telegramBotToken: agent.telegramBotToken || null,
         serviceName: agent.serviceName || null,
+        dmPolicy: agent.dmPolicy ?? null,
+        groupPolicy: agent.groupPolicy ?? null,
+        streamMode: agent.streamMode ?? null,
+        hooksEnabled: agent.hooksEnabled ?? null,
+        compactionMode: agent.compactionMode ?? null,
+        maxConcurrent: agent.maxConcurrent ?? null,
       }),
     }
   );
