@@ -1188,6 +1188,51 @@ const AgentCanvasPage = () => {
     [dispatch, project]
   );
 
+  // Auto-import clawbuilder agents with SOUL.md that aren't already in the project
+  const autoImportDoneRef = useRef(false);
+  useEffect(() => {
+    if (!project) return;
+    if (state.loading) return;
+    if (autoImportDoneRef.current) return;
+    autoImportDoneRef.current = true;
+
+    const existingSlugs = new Set(
+      project.tiles
+        .filter((t) => t.source === "clawbuilder" && t.clawMeta?.profileSlug)
+        .map((t) => t.clawMeta!.profileSlug)
+    );
+
+    void (async () => {
+      try {
+        const result = await discoverClawBuilderAgents();
+        const toImport = result.agents.filter(
+          (agent) => agent.hasSoulFile && !existingSlugs.has(agent.slug)
+        );
+        if (toImport.length === 0) return;
+
+        const moltyTile = project.tiles.find((t) => t.role === "overseer");
+        const parentTileId = moltyTile?.id ?? null;
+
+        for (const agent of toImport) {
+          try {
+            const importResult = await importClawBuilderAgent(
+              project.id,
+              agent,
+              parentTileId
+            );
+            dispatch({ type: "loadStore", store: importResult.store });
+          } catch (err) {
+            logger.warn(
+              `Auto-import of ${agent.slug} failed: ${err instanceof Error ? err.message : "unknown"}`
+            );
+          }
+        }
+      } catch {
+        // Auto-import is best-effort; manual import dialog still available
+      }
+    })();
+  }, [dispatch, project, state.loading]);
+
   const handleWorkflowAssign = useCallback(
     async (tileId: string, workflowId: string) => {
       if (!project) return;

@@ -249,6 +249,7 @@ export type DiscoveredAgent = {
   hooksEnabled?: boolean | null;
   compactionMode?: string | null;
   maxConcurrent?: number | null;
+  hasSoulFile?: boolean;
 };
 
 export type DiscoverClawBuilderAgentsResult = {

@@ -28,6 +28,7 @@ export type DiscoveredAgent = {
   hooksEnabled?: boolean | null;
   compactionMode?: string | null;
   maxConcurrent?: number | null;
+  hasSoulFile?: boolean;
 };
 
 type AgentConfig = {
@@ -98,6 +99,10 @@ const discoverAgents = (): DiscoveredAgent[] => {
     if (!config) continue;
 
     const gatewayPort = config.gateway?.port ?? 0;
+    const workspaceSub = path.join(dir, "workspace");
+    const hasSoulFile =
+      fs.existsSync(path.join(dir, "SOUL.md")) ||
+      (fs.existsSync(workspaceSub) && fs.existsSync(path.join(workspaceSub, "SOUL.md")));
 
     agents.push({
       slug,
@@ -115,6 +120,7 @@ const discoverAgents = (): DiscoveredAgent[] => {
       hooksEnabled: config.hooks?.internal?.enabled ?? null,
       compactionMode: config.agents?.defaults?.compaction?.mode ?? null,
       maxConcurrent: config.agents?.defaults?.maxConcurrent ?? null,
+      hasSoulFile,
     });
   }
 
