@@ -78,6 +78,12 @@ export class GatewayPool {
     };
   }
 
+  /** Get the current connection status for a gateway URL. */
+  getStatus(url: string): GatewayStatus | null {
+    const entry = this.entries.get(url);
+    return entry?.status ?? null;
+  }
+
   /** Disconnect and remove all pooled clients. */
   disconnectAll() {
     for (const [, entry] of this.entries) {

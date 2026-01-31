@@ -21,6 +21,7 @@ import type {
   TileSize,
 } from "@/features/canvas/state/store";
 import type { GatewayModelChoice } from "@/lib/gateway/models";
+import type { GatewayStatus } from "@/lib/gateway/GatewayClient";
 import type { TaskBoard, BoardTask, SubProject } from "@/lib/projects/types";
 import { AgentTileNode, type AgentTileNodeData } from "./AgentTileNode";
 import { TaskBoardNode, type TaskBoardNodeData } from "./TaskBoardNode";
@@ -34,6 +35,8 @@ type CanvasFlowProps = {
   selectedTileId: string | null;
   canSend: boolean;
   models: GatewayModelChoice[];
+  resolveModelsForTile?: (tile: { clawMeta?: { gatewayPort: number; gatewayToken?: string | null } | null }) => GatewayModelChoice[];
+  getStatusForTile?: (tile: { clawMeta?: { gatewayPort: number; gatewayToken?: string | null } | null }) => GatewayStatus | null;
   // Task Board
   taskBoard?: TaskBoard | null;
   subProjects?: SubProject[];
@@ -81,6 +84,8 @@ const CanvasFlowInner = ({
   selectedTileId,
   canSend,
   models,
+  resolveModelsForTile,
+  getStatusForTile,
   taskBoard,
   subProjects,
   onTaskBoardMove,
@@ -318,7 +323,8 @@ const CanvasFlowInner = ({
         tile,
         projectId,
         canSend,
-        models,
+        models: resolveModelsForTile ? resolveModelsForTile(tile) : models,
+        gatewayStatus: getStatusForTile ? getStatusForTile(tile) : null,
         allTiles: allTilesSummary,
         onResize: (size: TileSize) => updateNodeSize(tile.id, size),
         onResizeEnd: (size: TileSize) => commitNodeSize(tile.id, size),
@@ -397,8 +403,10 @@ const CanvasFlowInner = ({
     allTilesSummary,
     canSend,
     commitNodeSize,
+    getStatusForTile,
     models,
     projectId,
+    resolveModelsForTile,
     subProjects,
     taskBoard,
     tileIds,

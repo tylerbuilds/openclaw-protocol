@@ -203,7 +203,7 @@ const findTileByRunId = (
 
 const AgentCanvasPage = () => {
   const { client, status } = useGatewayConnection();
-  const { pool, getClientForTile } = useGatewayPool();
+  const { pool, getClientForTile, getStatusForTile, getModelsForTile, loadModelsForTile } = useGatewayPool();
 
   const {
     state,
@@ -496,6 +496,17 @@ const AgentCanvasPage = () => {
     }
     return staticModels;
   }, [gatewayModels, staticModels]);
+
+  const resolveModelsForTile = useCallback(
+    (tile: { clawMeta?: { gatewayPort: number; gatewayToken?: string | null } | null }): GatewayModelChoice[] => {
+      const perTile = getModelsForTile(tile);
+      if (perTile !== null) return perTile;
+      // Trigger async load for this tile's gateway if not yet loaded
+      loadModelsForTile(tile, client);
+      return mergedModels;
+    },
+    [client, getModelsForTile, loadModelsForTile, mergedModels]
+  );
 
   const handleNewAgent = useCallback(async () => {
     if (!project) return;
@@ -1405,6 +1416,8 @@ const AgentCanvasPage = () => {
         selectedTileId={state.selectedTileId}
         canSend={status === "connected"}
         models={mergedModels}
+        resolveModelsForTile={resolveModelsForTile}
+        getStatusForTile={getStatusForTile}
         taskBoard={project?.taskBoard ?? null}
         subProjects={project?.subProjects ?? []}
         onTaskBoardMove={handleTaskBoardMove}

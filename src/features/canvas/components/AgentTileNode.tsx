@@ -3,6 +3,7 @@
 import { type Node, type NodeProps, Handle, Position } from "@xyflow/react";
 import type { AgentTile as AgentTileType, TileSize } from "@/features/canvas/state/store";
 import type { GatewayModelChoice } from "@/lib/gateway/models";
+import type { GatewayStatus } from "@/lib/gateway/GatewayClient";
 import { AgentTile } from "./AgentTile";
 
 export type AgentTileNodeData = {
@@ -10,6 +11,7 @@ export type AgentTileNodeData = {
   projectId: string | null;
   canSend: boolean;
   models: GatewayModelChoice[];
+  gatewayStatus?: GatewayStatus | null;
   allTiles: Array<{ id: string; name: string }>;
   onResize: (size: TileSize) => void;
   onDelete: () => void;
@@ -37,6 +39,7 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
     projectId,
     canSend,
     models,
+    gatewayStatus,
     allTiles,
     onResize,
     onDelete,
@@ -70,6 +73,7 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
         isSelected={selected}
         canSend={canSend}
         models={models}
+        gatewayStatus={gatewayStatus ?? null}
         allTiles={allTiles}
         onDelete={onDelete}
         onNameChange={onNameChange}

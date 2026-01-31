@@ -20,6 +20,7 @@ import {
   type N8nWorkflowListItem,
 } from "@/lib/projects/client";
 import type { GatewayModelChoice } from "@/lib/gateway/models";
+import type { GatewayStatus } from "@/lib/gateway/GatewayClient";
 import {
   createWorkspaceFilesState,
   isWorkspaceFileName,
@@ -39,6 +40,7 @@ type AgentTileProps = {
   isSelected: boolean;
   canSend: boolean;
   models: GatewayModelChoice[];
+  gatewayStatus?: GatewayStatus | null;
   allTiles: Array<{ id: string; name: string }>;
   onDelete: () => void;
   onNameChange: (name: string) => Promise<boolean>;
@@ -64,6 +66,7 @@ export const AgentTile = ({
   isSelected,
   canSend,
   models,
+  gatewayStatus,
   allTiles,
   onDelete,
   onNameChange,
@@ -1483,6 +1486,18 @@ export const AgentTile = ({
                   <span className="rounded-full bg-violet-100 border border-violet-300 px-1.5 py-1 text-[10px] font-semibold text-violet-700" title="ClawBuilder agent">
                     CB
                   </span>
+                ) : null}
+                {gatewayStatus != null ? (
+                  <span
+                    className={`inline-block h-2 w-2 rounded-full ${
+                      gatewayStatus === "connected"
+                        ? "bg-emerald-400"
+                        : gatewayStatus === "connecting"
+                          ? "bg-amber-400 animate-pulse"
+                          : "bg-rose-400"
+                    }`}
+                    title={`Gateway: ${gatewayStatus}`}
+                  />
                 ) : null}
               </div>
               {!isLocked ? (
