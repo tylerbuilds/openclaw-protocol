@@ -1,0 +1,18 @@
+# Ralph Progress Log
+Started: 2026-01-31
+
+## Codebase Patterns
+- Use `fetchJson<T>()` from `@/lib/http` for all API client functions
+- Gateway clients are `GatewayClient` instances with `.call(method, params)` RPC interface
+- Per-agent gateway routing: use `getClientForTile(tile, defaultClient)` from `useGatewayPool`
+- ClawMeta fields are all optional in types.ts - use `??` not `||` for numeric defaults
+- Agent configs live at `~/.clawdbot-{slug}/config.json` - read with `fs.readFileSync` + `JSON.parse`
+- Workspace files can be in flat layout (`stateDir/SOUL.md`) or nested (`stateDir/workspace/SOUL.md`)
+- State reducer pattern: dispatch `{ type: "actionName", projectId, ...payload }` from `store.tsx`
+- `normalizeProjectsStore` in `store.ts` must preserve all new fields or they get dropped on save
+- Path traversal protection: validate stateDir starts with `~/.clawdbot-` before any writes
+- Build check: `npx next build` must pass clean (no type errors, no missing imports)
+- The project is Next.js 16.1.4 with App Router, TypeScript strict mode
+- `stateRef.current.projects` pattern avoids stale closures in gateway event handlers
+
+---

@@ -1,0 +1,96 @@
+{
+  "project": "OpenClaw Studio",
+  "branchName": "ralph/clawbuilder-harmony",
+  "description": "Polish clawbuilder-canvas harmony: per-agent model selection, complete agent discovery, heartbeat routing, and import fidelity",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Per-agent model list loading from dedicated gateways",
+      "description": "As a user with multiple agents on different gateways, I need the model dropdown for each agent tile to show models available on THAT agent's gateway, not just the shared/default gateway.",
+      "acceptanceCriteria": [
+        "When a tile has clawMeta.gatewayPort > 0, load models from ws://127.0.0.1:{port} instead of the default gateway",
+        "GatewayPool.getOrCreate returns a client that can call config.get to fetch models",
+        "The model dropdown for each tile shows models from its own gateway",
+        "Tiles without a dedicated gateway still use the shared gateway model list",
+        "Typecheck passes (npx next build)"
+      ],
+      "priority": 1,
+      "passes": false,
+      "notes": "Currently buildAllowedModelKeys() in page.tsx only loads from the default gateway configSnapshot. Need per-tile model resolution."
+    },
+    {
+      "id": "US-002",
+      "title": "Complete agent config discovery from clawbuilder",
+      "description": "As a user importing agents from clawbuilder, I need the discovery endpoint to capture all meaningful config fields so the import preserves full agent context.",
+      "acceptanceCriteria": [
+        "AgentConfig type in clawbuilder/route.ts includes: channels.telegram.dmPolicy, channels.telegram.groupPolicy, channels.telegram.streamMode, hooks.internal.enabled, agents.defaults.compaction.mode, agents.defaults.maxConcurrent",
+        "DiscoveredAgent in both route.ts and client.ts includes these new fields",
+        "resolveProfileName and resolveDefaultModel continue to work correctly",
+        "Malformed config.json files log a warning (not silent continue)",
+        "Typecheck passes (npx next build)"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": "See clawbuilder.js lines 200-268 for the full config structure. Only capture fields that the UI can meaningfully display or use."
+    },
+    {
+      "id": "US-003",
+      "title": "Extend ProjectTileClawMeta and import payload",
+      "description": "As a developer, I need ClawMeta and the import payload to carry all discovered agent fields so they persist in the project store.",
+      "acceptanceCriteria": [
+        "ProjectTileClawMeta in types.ts adds: dmPolicy, groupPolicy, streamMode, hooksEnabled, compactionMode, maxConcurrent (all optional)",
+        "ProjectTileCreatePayload includes the new optional fields",
+        "importClawBuilderAgent in client.ts passes all new fields from DiscoveredAgent",
+        "POST /api/projects/[projectId]/tiles route.ts reads and stores the new fields in clawMeta",
+        "normalizeProjectsStore preserves new clawMeta fields",
+        "Typecheck passes (npx next build)"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": "All new fields should be optional with sensible defaults. Don't break existing stored projects."
+    },
+    {
+      "id": "US-004",
+      "title": "Per-agent gateway status display on agent tiles",
+      "description": "As a user, I need to see whether each agent's dedicated gateway is connected, so I know if the agent is reachable.",
+      "acceptanceCriteria": [
+        "GatewayPool exposes a getStatus(url) method that returns the current GatewayStatus for a URL",
+        "useGatewayPool hook exposes a getStatusForTile helper",
+        "AgentTile shows gateway status indicator (green dot = connected, red = disconnected, gray = no dedicated gateway)",
+        "Status updates in real-time when gateway connects/disconnects",
+        "Typecheck passes (npx next build)"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": "Keep it minimal - just a small colored dot near the agent name. Don't over-engineer the UI."
+    },
+    {
+      "id": "US-005",
+      "title": "Heartbeat polling routes to per-agent gateway",
+      "description": "As a user with clawbuilder agents on dedicated gateways, I need heartbeat checks to query the correct gateway for each agent.",
+      "acceptanceCriteria": [
+        "heartbeat GET route checks if tile has clawMeta.gatewayPort > 0",
+        "If per-agent gateway, make HTTP call to that gateway's RPC endpoint for heartbeat instead of loading shared config",
+        "Falls back to shared config if per-agent gateway is unreachable",
+        "Typecheck passes (npx next build)"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": "The heartbeat route is at src/app/api/projects/[projectId]/tiles/[tileId]/heartbeat/route.ts. Keep the fallback behavior."
+    },
+    {
+      "id": "US-006",
+      "title": "Deploy response captures complete clawMeta",
+      "description": "As a developer, when deploying a new agent via POST /api/clawbuilder, the response should include all clawMeta fields including gatewayToken.",
+      "acceptanceCriteria": [
+        "POST handler in clawbuilder/route.ts extracts gatewayToken from deploy response",
+        "Response includes all fields that DiscoveredAgent carries",
+        "deployClawBuilderAgent result type in client.ts matches the enriched response",
+        "Typecheck passes (npx next build)"
+      ],
+      "priority": 6,
+      "passes": false,
+      "notes": "Check what the clawbuilder CLI actually returns in its deploy JSON response to know which fields are available."
+    }
+  ]
+}
