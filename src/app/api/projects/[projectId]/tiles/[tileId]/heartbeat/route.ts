@@ -83,6 +83,26 @@ const readHeartbeatDefaults = (config: Record<string, unknown>): HeartbeatBlock 
   return (defaults.heartbeat ?? null) as HeartbeatBlock;
 };
 
+const loadHeartbeatFromPerAgentGateway = async (
+  gatewayPort: number
+): Promise<{ defaults: HeartbeatBlock; override: HeartbeatBlock } | null> => {
+  try {
+    const res = await fetch(`http://127.0.0.1:${gatewayPort}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method: "config.get", params: {} }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown>;
+    const config = (data?.config ?? data) as Record<string, unknown>;
+    const defaults = readHeartbeatDefaults(config);
+    return { defaults, override: null };
+  } catch {
+    return null;
+  }
+};
+
 export async function GET(
   _request: Request,
   context: { params: Promise<{ projectId: string; tileId: string }> }
@@ -93,6 +113,17 @@ export async function GET(
       return resolved.response;
     }
     const { tile } = resolved;
+
+    // Per-agent gateway: try to load heartbeat from the agent's own gateway
+    const port = tile.clawMeta?.gatewayPort;
+    if (port && port > 0) {
+      const perAgent = await loadHeartbeatFromPerAgentGateway(port);
+      if (perAgent) {
+        return NextResponse.json(normalizeHeartbeat(perAgent.defaults, perAgent.override));
+      }
+      // Fall through to shared config if per-agent gateway is unreachable
+    }
+
     const { config } = loadClawdbotConfig();
     const list = readAgentList(config);
     const entry = list.find((item) => item.id === tile.agentId) ?? null;
