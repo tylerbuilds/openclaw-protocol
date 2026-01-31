@@ -14,5 +14,29 @@ Started: 2026-01-31
 - Build check: `npx next build` must pass clean (no type errors, no missing imports)
 - The project is Next.js 16.1.4 with App Router, TypeScript strict mode
 - `stateRef.current.projects` pattern avoids stale closures in gateway event handlers
+- Per-agent model loading: use `loadModelsForTile(tile, client)` to async-load models from a tile's gateway
+- Gateway status per-tile: `getStatusForTile(tile)` returns GatewayStatus | null (null = shared gateway)
+- Heartbeat route falls back to shared config when per-agent gateway is unreachable (3s timeout)
 
+---
+
+## 2026-01-31 - US-001/002/003/004/005/006
+- Implemented all 6 user stories for clawbuilder-canvas harmony polish
+- Files changed:
+  - `src/lib/projects/types.ts` - Extended ProjectTileClawMeta with 6 new optional fields
+  - `src/app/api/clawbuilder/route.ts` - Complete discovery + enriched deploy response + config parse warnings
+  - `src/lib/projects/client.ts` - DiscoveredAgent extended, import passes all new fields
+  - `src/app/api/projects/[projectId]/tiles/route.ts` - Tile creation stores new clawMeta fields
+  - `src/lib/gateway/GatewayPool.ts` - Added getStatus() method
+  - `src/lib/gateway/useGatewayPool.ts` - Added getStatusForTile, getModelsForTile, loadModelsForTile
+  - `src/app/page.tsx` - resolveModelsForTile callback, passes per-tile models and gateway status
+  - `src/features/canvas/components/CanvasFlow.tsx` - Per-tile models and gateway status props
+  - `src/features/canvas/components/AgentTileNode.tsx` - Passes gatewayStatus to AgentTile
+  - `src/features/canvas/components/AgentTile.tsx` - Gateway status dot indicator (green/amber/red)
+  - `src/app/api/projects/[projectId]/tiles/[tileId]/heartbeat/route.ts` - Per-agent gateway heartbeat routing
+- **Learnings for future iterations:**
+  - forceRender pattern: `const [, forceRender] = useState(0)` with `forceRender(n => n + 1)` to trigger re-render from ref mutations
+  - loadingRef + modelsRef pattern avoids duplicate async loads for the same gateway
+  - Per-agent gateway RPC endpoint is at `http://127.0.0.1:{port}/rpc` with JSON-RPC POST
+  - AbortSignal.timeout(3000) for fetch timeouts in Next.js API routes
 ---

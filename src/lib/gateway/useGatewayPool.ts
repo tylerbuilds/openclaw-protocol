@@ -46,6 +46,8 @@ export const useGatewayPool = (): GatewayPoolState => {
     return () => {
       unsub();
       pool.disconnectAll();
+      modelsRef.current.clear();
+      loadingRef.current.clear();
     };
   }, [pool]);
 

@@ -98,7 +98,10 @@ const loadHeartbeatFromPerAgentGateway = async (
     const config = (data?.config ?? data) as Record<string, unknown>;
     const defaults = readHeartbeatDefaults(config);
     return { defaults, override: null };
-  } catch {
+  } catch (err) {
+    logger.warn(
+      `Per-agent gateway heartbeat fetch failed (port ${gatewayPort}): ${err instanceof Error ? err.message : "unknown"}`
+    );
     return null;
   }
 };

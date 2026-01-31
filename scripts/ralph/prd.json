@@ -15,7 +15,7 @@
         "Typecheck passes (npx next build)"
       ],
       "priority": 1,
-      "passes": false,
+      "passes": true,
       "notes": "Currently buildAllowedModelKeys() in page.tsx only loads from the default gateway configSnapshot. Need per-tile model resolution."
     },
     {
@@ -30,7 +30,7 @@
         "Typecheck passes (npx next build)"
       ],
       "priority": 2,
-      "passes": false,
+      "passes": true,
       "notes": "See clawbuilder.js lines 200-268 for the full config structure. Only capture fields that the UI can meaningfully display or use."
     },
     {
@@ -46,7 +46,7 @@
         "Typecheck passes (npx next build)"
       ],
       "priority": 3,
-      "passes": false,
+      "passes": true,
       "notes": "All new fields should be optional with sensible defaults. Don't break existing stored projects."
     },
     {
@@ -61,7 +61,7 @@
         "Typecheck passes (npx next build)"
       ],
       "priority": 4,
-      "passes": false,
+      "passes": true,
       "notes": "Keep it minimal - just a small colored dot near the agent name. Don't over-engineer the UI."
     },
     {
@@ -75,7 +75,7 @@
         "Typecheck passes (npx next build)"
       ],
       "priority": 5,
-      "passes": false,
+      "passes": true,
       "notes": "The heartbeat route is at src/app/api/projects/[projectId]/tiles/[tileId]/heartbeat/route.ts. Keep the fallback behavior."
     },
     {
@@ -89,7 +89,7 @@
         "Typecheck passes (npx next build)"
       ],
       "priority": 6,
-      "passes": false,
+      "passes": true,
       "notes": "Check what the clawbuilder CLI actually returns in its deploy JSON response to know which fields are available."
     }
   ]
