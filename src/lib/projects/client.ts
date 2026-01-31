@@ -4,6 +4,7 @@ import type {
   ProjectDiscordChannelCreateResult,
   ProjectCreateOrOpenPayload,
   ProjectCreateOrOpenResult,
+  ProjectTileClawMeta,
   ProjectTileCreatePayload,
   ProjectTileCreateResult,
   ProjectTileDeleteResult,
@@ -88,6 +89,18 @@ export const updateProjectTile = async (
   });
 };
 
+export const updateProjectTileParent = async (
+  projectId: string,
+  tileId: string,
+  parentId: string | null
+): Promise<ProjectTileUpdateResult> => {
+  return fetchJson<ProjectTileUpdateResult>(`/api/projects/${projectId}/tiles/${tileId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ parentId }),
+  });
+};
+
 export const fetchProjectTileWorkspaceFiles = async (
   projectId: string,
   tileId: string
@@ -123,6 +136,38 @@ export const fetchProjectTileHeartbeat = async (
   );
 };
 
+export const uploadProjectTileAvatar = async (
+  projectId: string,
+  tileId: string,
+  file: File
+): Promise<{ avatarImageUrl: string }> => {
+  const formData = new FormData();
+  formData.append("image", file);
+  const response = await fetch(`/api/projects/${projectId}/tiles/${tileId}/avatar`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? "Failed to upload avatar.");
+  }
+  return response.json() as Promise<{ avatarImageUrl: string }>;
+};
+
+export const deleteProjectTileAvatar = async (
+  projectId: string,
+  tileId: string
+): Promise<{ avatarImageUrl: null }> => {
+  const response = await fetch(`/api/projects/${projectId}/tiles/${tileId}/avatar`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? "Failed to delete avatar.");
+  }
+  return response.json() as Promise<{ avatarImageUrl: null }>;
+};
+
 export const updateProjectTileHeartbeat = async (
   projectId: string,
   tileId: string,
@@ -134,6 +179,126 @@ export const updateProjectTileHeartbeat = async (
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }
+  );
+};
+
+// ── N8N integration ──────────────────────────────────────────────────────
+
+export type N8nWorkflowListItem = {
+  id: string;
+  name: string;
+  active: boolean;
+  tags: Array<{ id: string; name: string }>;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type N8nWorkflowsResult = {
+  workflows: N8nWorkflowListItem[];
+};
+
+export type N8nStatusResult = {
+  available: boolean;
+  reason?: string;
+};
+
+export type N8nTriggerResult = {
+  result: Record<string, unknown>;
+};
+
+export const fetchN8nWorkflows = async (): Promise<N8nWorkflowsResult> => {
+  return fetchJson<N8nWorkflowsResult>("/api/n8n/workflows", {
+    cache: "no-store",
+  });
+};
+
+export const fetchN8nStatus = async (): Promise<N8nStatusResult> => {
+  return fetchJson<N8nStatusResult>("/api/n8n/status", { cache: "no-store" });
+};
+
+export const triggerN8nWorkflow = async (
+  workflowId: string,
+  payload?: Record<string, unknown>
+): Promise<N8nTriggerResult> => {
+  return fetchJson<N8nTriggerResult>(
+    `/api/n8n/workflows/${workflowId}/trigger`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload ?? {}),
+    }
+  );
+};
+
+// ── ClawBuilder ──────────────────────────────────────────────────────────
+
+export type DiscoveredAgent = {
+  slug: string;
+  profileName: string;
+  stateDir: string;
+  gatewayPort: number;
+  gatewayToken?: string | null;
+  serviceName?: string | null;
+  personaSource?: string | null;
+  defaultModel?: string | null;
+  telegramBotToken?: string | null;
+};
+
+export type DiscoverClawBuilderAgentsResult = {
+  agents: DiscoveredAgent[];
+};
+
+export type DeployClawBuilderAgentResult = {
+  deployed: boolean;
+  slug: string;
+  clawMeta: ProjectTileClawMeta;
+  parentTileId: string | null;
+  log: Record<string, unknown>;
+};
+
+export const discoverClawBuilderAgents =
+  async (): Promise<DiscoverClawBuilderAgentsResult> => {
+    return fetchJson<DiscoverClawBuilderAgentsResult>("/api/clawbuilder", {
+      cache: "no-store",
+    });
+  };
+
+export const deployClawBuilderAgent = async (
+  projectId: string,
+  payload: { name: string; slug: string; parentTileId?: string | null }
+): Promise<DeployClawBuilderAgentResult> => {
+  return fetchJson<DeployClawBuilderAgentResult>("/api/clawbuilder", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ projectId, ...payload }),
+  });
+};
+
+export const importClawBuilderAgent = async (
+  projectId: string,
+  agent: DiscoveredAgent,
+  parentTileId: string | null
+): Promise<ProjectTileCreateResult> => {
+  return fetchJson<ProjectTileCreateResult>(
+    `/api/projects/${projectId}/tiles`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: agent.profileName,
+        role: "coding" as const,
+        parentId: parentTileId,
+        source: "clawbuilder" as const,
+        stateDir: agent.stateDir,
+        gatewayPort: agent.gatewayPort ?? null,
+        gatewayToken: agent.gatewayToken ?? null,
+        personaSlug: agent.slug,
+        personaSource: agent.personaSource || null,
+        model: agent.defaultModel || null,
+        telegramBotToken: agent.telegramBotToken || null,
+        serviceName: agent.serviceName || null,
+      }),
     }
   );
 };

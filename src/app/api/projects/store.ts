@@ -3,7 +3,7 @@ import path from "node:path";
 
 import type { Project, ProjectTile, ProjectsStore } from "@/lib/projects/types";
 import { resolveAgentCanvasDir } from "@/lib/projects/agentWorkspace";
-import { parseAgentIdFromSessionKey } from "@/lib/projects/sessionKey";
+import { buildSessionKey, parseAgentIdFromSessionKey } from "@/lib/projects/sessionKey";
 
 const STORE_VERSION: ProjectsStore["version"] = 2;
 const STORE_DIR = resolveAgentCanvasDir();
@@ -23,8 +23,44 @@ export const defaultStore = (): ProjectsStore => ({
   projects: [],
 });
 
+const MOLTY_ROOT_ID = "molty-root";
+const MOLTY_AGENT_ID = "main-agent";
+
+const seedMoltyTile = (project: Project): Project => {
+  if (project.tiles.length === 0) return project;
+  if (project.tiles.some((tile) => tile.role === "overseer")) return project;
+
+  const molty: ProjectTile = {
+    id: MOLTY_ROOT_ID,
+    name: "Molty",
+    agentId: MOLTY_AGENT_ID,
+    role: "overseer",
+    sessionKey: buildSessionKey(MOLTY_AGENT_ID),
+    model: null,
+    thinkingLevel: null,
+    avatarSeed: MOLTY_AGENT_ID,
+    position: { x: 400, y: 60 },
+    size: { width: 420, height: 520 },
+    parentId: null,
+    source: "studio",
+    clawMeta: null,
+  };
+
+  const tiles = project.tiles.map((tile) => ({
+    ...tile,
+    parentId: tile.parentId ?? MOLTY_ROOT_ID,
+  }));
+
+  return { ...project, tiles: [molty, ...tiles] };
+};
+
 export const normalizeProjectsStore = (store: ProjectsStore): ProjectsStore => {
-  const projects = Array.isArray(store.projects) ? store.projects : [];
+  const rawProjects = Array.isArray(store.projects) ? store.projects : [];
+  const projects = rawProjects.map(seedMoltyTile).map((p) => ({
+    ...p,
+    taskBoard: p.taskBoard ?? null,
+    subProjects: Array.isArray(p.subProjects) ? p.subProjects : [],
+  }));
   const activeProjectId =
     typeof store.activeProjectId === "string" &&
     projects.some((project) => project.id === store.activeProjectId)
@@ -129,7 +165,7 @@ type RawTile = {
   position: { x: number; y: number };
   size: { width: number; height: number };
   agentId?: string;
-  role?: "coding" | "research" | "marketing";
+  role?: "coding" | "research" | "marketing" | "overseer";
 };
 
 type RawProject = Omit<Project, "tiles"> & { tiles: RawTile[] };

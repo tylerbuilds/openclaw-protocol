@@ -1,6 +1,6 @@
 "use client";
 
-import { type Node, type NodeProps } from "@xyflow/react";
+import { type Node, type NodeProps, Handle, Position } from "@xyflow/react";
 import type { AgentTile as AgentTileType, TileSize } from "@/features/canvas/state/store";
 import type { GatewayModelChoice } from "@/lib/gateway/models";
 import { AgentTile } from "./AgentTile";
@@ -10,6 +10,7 @@ export type AgentTileNodeData = {
   projectId: string | null;
   canSend: boolean;
   models: GatewayModelChoice[];
+  allTiles: Array<{ id: string; name: string }>;
   onResize: (size: TileSize) => void;
   onDelete: () => void;
   onNameChange: (name: string) => Promise<boolean>;
@@ -19,6 +20,12 @@ export type AgentTileNodeData = {
   onThinkingChange: (value: string | null) => void;
   onAvatarShuffle: () => void;
   onNameShuffle: () => void;
+  onParentChange: (parentId: string | null) => void;
+  onLockToggle: (locked: boolean) => void;
+  onTelegramTokenSave: (token: string | null) => Promise<boolean>;
+  onAvatarImageChange: (url: string | null) => void;
+  onWorkflowAssign: (workflowId: string) => void;
+  onWorkflowUnassign: (workflowId: string) => void;
   onResizeEnd?: (size: TileSize) => void;
 };
 
@@ -30,6 +37,7 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
     projectId,
     canSend,
     models,
+    allTiles,
     onResize,
     onDelete,
     onNameChange,
@@ -39,17 +47,30 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
     onThinkingChange,
     onAvatarShuffle,
     onNameShuffle,
+    onParentChange,
+    onLockToggle,
+    onTelegramTokenSave,
+    onAvatarImageChange,
+    onWorkflowAssign,
+    onWorkflowUnassign,
     onResizeEnd,
   } = data;
 
   return (
     <div className="h-full w-full">
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-2 !w-2 !border-transparent !bg-transparent"
+        style={{ visibility: "hidden" }}
+      />
       <AgentTile
         tile={tile}
         projectId={projectId}
         isSelected={selected}
         canSend={canSend}
         models={models}
+        allTiles={allTiles}
         onDelete={onDelete}
         onNameChange={onNameChange}
         onDraftChange={onDraftChange}
@@ -58,6 +79,12 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
         onThinkingChange={onThinkingChange}
         onAvatarShuffle={onAvatarShuffle}
         onNameShuffle={onNameShuffle}
+        onParentChange={onParentChange}
+        onLockToggle={onLockToggle}
+        onTelegramTokenSave={onTelegramTokenSave}
+        onAvatarImageChange={onAvatarImageChange}
+        onWorkflowAssign={onWorkflowAssign}
+        onWorkflowUnassign={onWorkflowUnassign}
         onResize={onResize}
         onResizeEnd={onResizeEnd}
       />

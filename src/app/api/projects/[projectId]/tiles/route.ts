@@ -2,14 +2,17 @@ import { NextResponse } from "next/server";
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { logger } from "@/lib/logger";
 import type {
   ProjectTile,
+  ProjectTileClawMeta,
   ProjectTileCreatePayload,
   ProjectTileCreateResult,
   ProjectTileRole,
+  ProjectTileSource,
 } from "@/lib/projects/types";
 import { resolveAgentWorkspaceDir } from "@/lib/projects/agentWorkspace";
 import { resolveStateDir } from "@/lib/clawdbot/paths";
@@ -19,13 +22,14 @@ import {
   upsertAgentEntry,
 } from "@/lib/clawdbot/config";
 import { generateAgentId } from "@/lib/ids/agentId";
-import { provisionWorkspaceFiles } from "@/lib/projects/workspaceFiles.server";
-import { addTileToProject, saveStore } from "../../store";
+import { provisionWorkspaceFiles, writeWorkspaceFiles } from "@/lib/projects/workspaceFiles.server";
+import { addTileToProject, updateTileInProject, saveStore } from "../../store";
 import { buildSessionKey } from "@/lib/projects/sessionKey";
 
 export const runtime = "nodejs";
 
-const ROLE_VALUES: ProjectTileRole[] = ["coding", "research", "marketing"];
+const ROLE_VALUES: ProjectTileRole[] = ["coding", "research", "marketing", "overseer"];
+const SOURCE_VALUES: ProjectTileSource[] = ["studio", "clawbuilder"];
 
 const copyAuthProfiles = (agentId: string): string[] => {
   const warnings: string[] = [];
@@ -61,11 +65,35 @@ export async function POST(
       return NextResponse.json({ error: "Tile role is invalid." }, { status: 400 });
     }
 
+    const parentId =
+      typeof body?.parentId === "string" ? body.parentId.trim() || null : null;
+    const source =
+      typeof body?.source === "string" && SOURCE_VALUES.includes(body.source as ProjectTileSource)
+        ? (body.source as ProjectTileSource)
+        : null;
+    const rawStateDir =
+      typeof body?.stateDir === "string" ? body.stateDir.trim() || null : null;
+    const stateDir = rawStateDir ? path.resolve(rawStateDir) : null;
+    const clawdBotPrefix = path.resolve(os.homedir(), ".clawdbot-");
+    if (stateDir && !stateDir.startsWith(clawdBotPrefix)) {
+      return NextResponse.json(
+        { error: "stateDir must be within ~/.clawdbot-*" },
+        { status: 400 }
+      );
+    }
+
     const resolved = await resolveProjectFromParams(context.params);
     if (!resolved.ok) {
       return resolved.response;
     }
     const { store, projectId: resolvedProjectId, project } = resolved;
+
+    if (parentId && !project.tiles.some((entry) => entry.id === parentId)) {
+      return NextResponse.json(
+        { error: `Parent tile not found: ${parentId}` },
+        { status: 400 }
+      );
+    }
 
     const tileId = randomUUID();
     const projectSlug = path.basename(project.repoPath);
@@ -85,24 +113,91 @@ export async function POST(
     const sessionKey = buildSessionKey(agentId);
     const offset = project.tiles.length * 36;
     const workspaceDir = resolveAgentWorkspaceDir(resolvedProjectId, agentId);
+
+    // Build clawMeta for clawbuilder-sourced agents
+    let clawMeta: ProjectTileClawMeta | null = null;
+    if (source === "clawbuilder" && stateDir) {
+      const slug = path.basename(stateDir).replace(/^\.clawdbot-/, "");
+      clawMeta = {
+        profileSlug: typeof body?.personaSlug === "string" ? body.personaSlug : slug,
+        stateDir,
+        gatewayPort: typeof body?.gatewayPort === "number" ? body.gatewayPort : 0,
+        gatewayToken: typeof body?.gatewayToken === "string" ? body.gatewayToken : null,
+        serviceName: typeof body?.serviceName === "string" ? body.serviceName : null,
+      };
+    }
+
+    // Use model from clawbuilder config if available, otherwise default
+    const model = (typeof body?.model === "string" && body.model.trim())
+      ? body.model.trim()
+      : "openai-codex/gpt-5.2-codex";
+
     const tile: ProjectTile = {
       id: tileId,
       name,
       agentId,
       role,
       sessionKey,
-      model: "openai-codex/gpt-5.2-codex",
+      model,
       thinkingLevel: null,
       avatarSeed: agentId,
       position: { x: 80 + offset, y: 200 + offset },
       size: { width: 420, height: 520 },
+      parentId,
+      source,
+      clawMeta,
+      telegramBotToken: typeof body?.telegramBotToken === "string" ? body.telegramBotToken : null,
+      personaSlug: typeof body?.personaSlug === "string" ? body.personaSlug : null,
     };
 
-    const nextStore = addTileToProject(store, resolvedProjectId, tile);
-    saveStore(nextStore);
+    let currentStore = addTileToProject(store, resolvedProjectId, tile);
 
     const { warnings: workspaceWarnings } = provisionWorkspaceFiles(workspaceDir);
     const warnings = [...workspaceWarnings, ...copyAuthProfiles(agentId)];
+
+    // Copy persona files from stateDir if provided
+    // Check both flat layout (personabuilder) and workspace/ subdirectory (clawbuilder)
+    if (stateDir && fs.existsSync(stateDir) && fs.statSync(stateDir).isDirectory()) {
+      const personaFiles: Array<{ name: string; content: string }> = [];
+      const workspaceSubdir = path.join(stateDir, "workspace");
+      const hasWorkspaceSubdir = fs.existsSync(workspaceSubdir) && fs.statSync(workspaceSubdir).isDirectory();
+      try {
+        const filesToCopy = ["SOUL.md", "IDENTITY.md", "MEMORY.md", "AGENTS.md", "USER.md"];
+        for (const fileName of filesToCopy) {
+          // Try flat layout first, then workspace/ subdirectory
+          const flatPath = path.join(stateDir, fileName);
+          const nestedPath = hasWorkspaceSubdir ? path.join(workspaceSubdir, fileName) : null;
+          const filePath = fs.existsSync(flatPath) ? flatPath : (nestedPath && fs.existsSync(nestedPath) ? nestedPath : null);
+          if (filePath) {
+            personaFiles.push({ name: fileName, content: fs.readFileSync(filePath, "utf8") });
+          }
+        }
+      } catch (err) {
+        warnings.push(`Failed to read persona files: ${err instanceof Error ? err.message : "unknown"}`);
+      }
+      if (personaFiles.length > 0) {
+        const writeResult = writeWorkspaceFiles(workspaceDir, personaFiles);
+        if (!writeResult.ok) {
+          warnings.push(`Failed to copy persona files: ${writeResult.error}`);
+        }
+      }
+      try {
+        const avatarSrc = path.join(stateDir, "avatar.png");
+        if (fs.existsSync(avatarSrc)) {
+          const avatarDest = path.join(workspaceDir, "avatar.png");
+          fs.copyFileSync(avatarSrc, avatarDest);
+          tile.avatarImageUrl = `/api/projects/${resolvedProjectId}/tiles/${tileId}/avatar`;
+          currentStore = updateTileInProject(currentStore, resolvedProjectId, tileId, {
+            avatarImageUrl: tile.avatarImageUrl,
+          });
+        }
+      } catch (err) {
+        warnings.push(`Failed to copy avatar: ${err instanceof Error ? err.message : "unknown"}`);
+      }
+    }
+
+    saveStore(currentStore);
+
     const { warnings: configWarnings } = updateClawdbotConfig((config) =>
       upsertAgentEntry(config, {
         agentId,
@@ -116,7 +211,7 @@ export async function POST(
     }
 
     const result: ProjectTileCreateResult = {
-      store: nextStore,
+      store: currentStore,
       tile,
       warnings,
     };

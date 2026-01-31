@@ -9,6 +9,7 @@ import { screenToWorld, worldToScreen } from "@/features/canvas/lib/transform";
 import { extractText } from "@/lib/text/extractText";
 import { extractThinking, formatThinkingMarkdown } from "@/lib/text/extractThinking";
 import { useGatewayConnection } from "@/lib/gateway/useGatewayConnection";
+import { useGatewayPool } from "@/lib/gateway/useGatewayPool";
 import type { EventFrame } from "@/lib/gateway/frames";
 import type { GatewayModelChoice } from "@/lib/gateway/models";
 import {
@@ -16,7 +17,20 @@ import {
   getActiveProject,
   useAgentCanvasStore,
 } from "@/features/canvas/state/store";
-import { createProjectDiscordChannel } from "@/lib/projects/client";
+import type { BoardTask, SubProject } from "@/lib/projects/types";
+import {
+  checkScrumHealth,
+  createScrumTask,
+  updateScrumTaskStatus,
+} from "@/lib/scrum/client";
+import {
+  createProjectDiscordChannel,
+  discoverClawBuilderAgents,
+  importClawBuilderAgent,
+  updateProjectTile,
+  updateProjectTileParent,
+  type DiscoveredAgent,
+} from "@/lib/projects/client";
 import { createRandomAgentName, normalizeAgentName } from "@/lib/names/agentNames";
 import type { AgentTile, ProjectRuntime } from "@/features/canvas/state/store";
 import { logger } from "@/lib/logger";
@@ -189,6 +203,7 @@ const findTileByRunId = (
 
 const AgentCanvasPage = () => {
   const { client, status } = useGatewayConnection();
+  const { pool, getClientForTile } = useGatewayPool();
 
   const {
     state,
@@ -214,6 +229,13 @@ const AgentCanvasPage = () => {
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [gatewayModels, setGatewayModels] = useState<GatewayModelChoice[]>([]);
   const [gatewayModelsError, setGatewayModelsError] = useState<string | null>(null);
+  const [staticModels, setStaticModels] = useState<GatewayModelChoice[]>([]);
+  const [showImportDialog, setShowImportDialog] = useState(false);
+  const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgent[]>([]);
+  const [importLoading, setImportLoading] = useState(false);
+  const [scrumConnected, setScrumConnected] = useState<boolean | undefined>(undefined);
+  const [showSubProjectForm, setShowSubProjectForm] = useState(false);
+  const [subProjectName, setSubProjectName] = useState("");
   // flowInstance removed (zoom controls live in the bottom-right ReactFlow Controls).
 
   const tiles = useMemo(() => project?.tiles ?? [], [project?.tiles]);
@@ -445,6 +467,36 @@ const AgentCanvasPage = () => {
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await fetch("/api/models", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { models: GatewayModelChoice[] };
+        if (cancelled) return;
+        setStaticModels(Array.isArray(data.models) ? data.models : []);
+      } catch {
+        // Static catalog is best-effort; gateway models are the primary source.
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, []);
+
+  const mergedModels = useMemo(() => {
+    if (gatewayModels.length > 0) {
+      const gatewayKeys = new Set(
+        gatewayModels.map((m) => `${m.provider}/${m.id}`)
+      );
+      const extras = staticModels.filter(
+        (m) => !gatewayKeys.has(`${m.provider}/${m.id}`)
+      );
+      return [...gatewayModels, ...extras];
+    }
+    return staticModels;
+  }, [gatewayModels, staticModels]);
+
   const handleNewAgent = useCallback(async () => {
     if (!project) return;
     const name = createRandomAgentName();
@@ -472,8 +524,9 @@ const AgentCanvasPage = () => {
       if (historyInFlightRef.current.has(sessionKey)) return;
 
       historyInFlightRef.current.add(sessionKey);
+      const tileClient = getClientForTile(tile, client);
       try {
-        const result = await client.call<ChatHistoryResult>("chat.history", {
+        const result = await tileClient.call<ChatHistoryResult>("chat.history", {
           sessionKey,
           limit: 200,
         });
@@ -520,7 +573,7 @@ const AgentCanvasPage = () => {
         historyInFlightRef.current.delete(sessionKey);
       }
     },
-    [client, dispatch]
+    [client, dispatch, getClientForTile]
   );
 
   const startHistoryPolling = useCallback(
@@ -599,8 +652,9 @@ const AgentCanvasPage = () => {
         if (!sessionKey) {
           throw new Error("Missing session key for tile.");
         }
+        const tileClient = getClientForTile(tile, client);
         if (!tile.sessionSettingsSynced) {
-          await client.call("sessions.patch", {
+          await tileClient.call("sessions.patch", {
             key: sessionKey,
             model: tile.model ?? null,
             thinkingLevel: tile.thinkingLevel ?? null,
@@ -612,7 +666,7 @@ const AgentCanvasPage = () => {
             patch: { sessionSettingsSynced: true },
           });
         }
-        await client.call("chat.send", {
+        await tileClient.call("chat.send", {
           sessionKey,
           message: buildProjectMessage(project, trimmed),
           deliver: false,
@@ -635,7 +689,7 @@ const AgentCanvasPage = () => {
         });
       }
     },
-    [client, dispatch, project, startHistoryPolling]
+    [client, dispatch, getClientForTile, project, startHistoryPolling]
   );
 
   useEffect(() => {
@@ -671,6 +725,8 @@ const AgentCanvasPage = () => {
   const handleModelChange = useCallback(
     async (tileId: string, sessionKey: string, value: string | null) => {
       if (!project) return;
+      const tile = project.tiles.find((t) => t.id === tileId);
+      const tileClient = tile ? getClientForTile(tile, client) : client;
       dispatch({
         type: "updateTile",
         projectId: project.id,
@@ -678,7 +734,7 @@ const AgentCanvasPage = () => {
         patch: { model: value, sessionSettingsSynced: false },
       });
       try {
-        await client.call("sessions.patch", {
+        await tileClient.call("sessions.patch", {
           key: sessionKey,
           model: value ?? null,
         });
@@ -698,12 +754,14 @@ const AgentCanvasPage = () => {
         });
       }
     },
-    [client, dispatch, project]
+    [client, dispatch, getClientForTile, project]
   );
 
   const handleThinkingChange = useCallback(
     async (tileId: string, sessionKey: string, value: string | null) => {
       if (!project) return;
+      const tile = project.tiles.find((t) => t.id === tileId);
+      const tileClient = tile ? getClientForTile(tile, client) : client;
       dispatch({
         type: "updateTile",
         projectId: project.id,
@@ -711,7 +769,7 @@ const AgentCanvasPage = () => {
         patch: { thinkingLevel: value, sessionSettingsSynced: false },
       });
       try {
-        await client.call("sessions.patch", {
+        await tileClient.call("sessions.patch", {
           key: sessionKey,
           thinkingLevel: value ?? null,
         });
@@ -731,170 +789,176 @@ const AgentCanvasPage = () => {
         });
       }
     },
-    [client, dispatch, project]
+    [client, dispatch, getClientForTile, project]
   );
 
-  useEffect(() => {
-    return client.onEvent((event: EventFrame) => {
-      if (event.event !== "chat") return;
-      const payload = event.payload as ChatEventPayload | undefined;
-      if (!payload?.sessionKey) return;
-      const match = findTileBySessionKey(state.projects, payload.sessionKey);
-      if (!match) return;
+  const handleGatewayChatEvent = useCallback((event: EventFrame) => {
+    if (event.event !== "chat") return;
+    const payload = event.payload as ChatEventPayload | undefined;
+    if (!payload?.sessionKey) return;
+    const projects = stateRef.current.projects;
+    const match = findTileBySessionKey(projects, payload.sessionKey);
+    if (!match) return;
 
-      const project = state.projects.find((entry) => entry.id === match.projectId);
-      const tile = project?.tiles.find((entry) => entry.id === match.tileId);
-      const role =
-        payload.message && typeof payload.message === "object"
-          ? (payload.message as Record<string, unknown>).role
-          : null;
-      if (role === "user") {
-        return;
-      }
-      const nextTextRaw = extractText(payload.message);
-      const nextText = nextTextRaw ? stripUiMetadata(nextTextRaw) : null;
-      const nextThinking = extractThinking(payload.message);
-      if (payload.state === "delta") {
-        if (typeof nextTextRaw === "string" && UI_METADATA_PREFIX_RE.test(nextTextRaw.trim())) {
-          return;
-        }
-        if (nextThinking) {
-          dispatch({
-            type: "updateTile",
-            projectId: match.projectId,
-            tileId: match.tileId,
-            patch: { thinkingTrace: nextThinking, status: "running" },
-          });
-        }
-        if (typeof nextText === "string") {
-          dispatch({
-            type: "setStream",
-            projectId: match.projectId,
-            tileId: match.tileId,
-            value: nextText,
-          });
-          dispatch({
-            type: "updateTile",
-            projectId: match.projectId,
-            tileId: match.tileId,
-            patch: { status: "running" },
-          });
-        }
-        return;
-      }
-
-      if (payload.state === "final") {
-        const thinkingText = nextThinking ?? tile?.thinkingTrace ?? null;
-        const thinkingLine = thinkingText ? formatThinkingMarkdown(thinkingText) : "";
-        if (thinkingLine) {
-          dispatch({
-            type: "appendOutput",
-            projectId: match.projectId,
-            tileId: match.tileId,
-            line: thinkingLine,
-          });
-        }
-        if (typeof nextText === "string") {
-          dispatch({
-            type: "appendOutput",
-            projectId: match.projectId,
-            tileId: match.tileId,
-            line: nextText,
-          });
-          dispatch({
-            type: "updateTile",
-            projectId: match.projectId,
-            tileId: match.tileId,
-            patch: { lastResult: nextText },
-          });
-        }
-        dispatch({
-          type: "updateTile",
-          projectId: match.projectId,
-          tileId: match.tileId,
-          patch: { streamText: null, thinkingTrace: null },
-        });
-        return;
-      }
-
-      if (payload.state === "aborted") {
-        dispatch({
-          type: "appendOutput",
-          projectId: match.projectId,
-          tileId: match.tileId,
-          line: "Run aborted.",
-        });
-        dispatch({
-          type: "updateTile",
-          projectId: match.projectId,
-          tileId: match.tileId,
-          patch: { streamText: null, thinkingTrace: null },
-        });
-        return;
-      }
-
-      if (payload.state === "error") {
-        dispatch({
-          type: "appendOutput",
-          projectId: match.projectId,
-          tileId: match.tileId,
-          line: payload.errorMessage ? `Error: ${payload.errorMessage}` : "Run error.",
-        });
-        dispatch({
-          type: "updateTile",
-          projectId: match.projectId,
-          tileId: match.tileId,
-          patch: { streamText: null, thinkingTrace: null },
-        });
-      }
-    });
-  }, [client, dispatch, state.projects]);
-
-  useEffect(() => {
-    return client.onEvent((event: EventFrame) => {
-      if (event.event !== "agent") return;
-      const payload = event.payload as AgentEventPayload | undefined;
-      if (!payload?.runId) return;
-      const directMatch = payload.sessionKey
-        ? findTileBySessionKey(state.projects, payload.sessionKey)
+    const matchedProject = projects.find((entry) => entry.id === match.projectId);
+    const tile = matchedProject?.tiles.find((entry) => entry.id === match.tileId);
+    const role =
+      payload.message && typeof payload.message === "object"
+        ? (payload.message as Record<string, unknown>).role
         : null;
-      const match = directMatch ?? findTileByRunId(state.projects, payload.runId);
-      if (!match) return;
-      if (payload.stream !== "lifecycle") return;
-      const project = state.projects.find((entry) => entry.id === match.projectId);
-      const tile = project?.tiles.find((entry) => entry.id === match.tileId);
-      if (!tile) return;
-      const phase = typeof payload.data?.phase === "string" ? payload.data.phase : "";
-      if (phase === "start") {
-        dispatch({
-          type: "updateTile",
-          projectId: match.projectId,
-          tileId: match.tileId,
-          patch: { status: "running", runId: payload.runId },
-        });
+    if (role === "user") {
+      return;
+    }
+    const nextTextRaw = extractText(payload.message);
+    const nextText = nextTextRaw ? stripUiMetadata(nextTextRaw) : null;
+    const nextThinking = extractThinking(payload.message);
+    if (payload.state === "delta") {
+      if (typeof nextTextRaw === "string" && UI_METADATA_PREFIX_RE.test(nextTextRaw.trim())) {
         return;
       }
-      if (phase === "end") {
-        if (tile.runId && tile.runId !== payload.runId) return;
+      if (nextThinking) {
         dispatch({
           type: "updateTile",
           projectId: match.projectId,
           tileId: match.tileId,
-          patch: { status: "idle", runId: null, streamText: null, thinkingTrace: null },
+          patch: { thinkingTrace: nextThinking, status: "running" },
         });
-        return;
       }
-      if (phase === "error") {
-        if (tile.runId && tile.runId !== payload.runId) return;
+      if (typeof nextText === "string") {
+        dispatch({
+          type: "setStream",
+          projectId: match.projectId,
+          tileId: match.tileId,
+          value: nextText,
+        });
         dispatch({
           type: "updateTile",
           projectId: match.projectId,
           tileId: match.tileId,
-          patch: { status: "error", runId: null, streamText: null, thinkingTrace: null },
+          patch: { status: "running" },
         });
       }
-    });
-  }, [client, dispatch, state.projects]);
+      return;
+    }
+
+    if (payload.state === "final") {
+      const thinkingText = nextThinking ?? tile?.thinkingTrace ?? null;
+      const thinkingLine = thinkingText ? formatThinkingMarkdown(thinkingText) : "";
+      if (thinkingLine) {
+        dispatch({
+          type: "appendOutput",
+          projectId: match.projectId,
+          tileId: match.tileId,
+          line: thinkingLine,
+        });
+      }
+      if (typeof nextText === "string") {
+        dispatch({
+          type: "appendOutput",
+          projectId: match.projectId,
+          tileId: match.tileId,
+          line: nextText,
+        });
+        dispatch({
+          type: "updateTile",
+          projectId: match.projectId,
+          tileId: match.tileId,
+          patch: { lastResult: nextText },
+        });
+      }
+      dispatch({
+        type: "updateTile",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        patch: { streamText: null, thinkingTrace: null },
+      });
+      return;
+    }
+
+    if (payload.state === "aborted") {
+      dispatch({
+        type: "appendOutput",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        line: "Run aborted.",
+      });
+      dispatch({
+        type: "updateTile",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        patch: { streamText: null, thinkingTrace: null },
+      });
+      return;
+    }
+
+    if (payload.state === "error") {
+      dispatch({
+        type: "appendOutput",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        line: payload.errorMessage ? `Error: ${payload.errorMessage}` : "Run error.",
+      });
+      dispatch({
+        type: "updateTile",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        patch: { streamText: null, thinkingTrace: null },
+      });
+    }
+  }, [dispatch]);
+
+  const handleGatewayAgentEvent = useCallback((event: EventFrame) => {
+    if (event.event !== "agent") return;
+    const payload = event.payload as AgentEventPayload | undefined;
+    if (!payload?.runId) return;
+    const projects = stateRef.current.projects;
+    const directMatch = payload.sessionKey
+      ? findTileBySessionKey(projects, payload.sessionKey)
+      : null;
+    const match = directMatch ?? findTileByRunId(projects, payload.runId);
+    if (!match) return;
+    if (payload.stream !== "lifecycle") return;
+    const matchedProject = projects.find((entry) => entry.id === match.projectId);
+    const tile = matchedProject?.tiles.find((entry) => entry.id === match.tileId);
+    if (!tile) return;
+    const phase = typeof payload.data?.phase === "string" ? payload.data.phase : "";
+    if (phase === "start") {
+      dispatch({
+        type: "updateTile",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        patch: { status: "running", runId: payload.runId },
+      });
+      return;
+    }
+    if (phase === "end") {
+      if (tile.runId && tile.runId !== payload.runId) return;
+      dispatch({
+        type: "updateTile",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        patch: { status: "idle", runId: null, streamText: null, thinkingTrace: null },
+      });
+      return;
+    }
+    if (phase === "error") {
+      if (tile.runId && tile.runId !== payload.runId) return;
+      dispatch({
+        type: "updateTile",
+        projectId: match.projectId,
+        tileId: match.tileId,
+        patch: { status: "error", runId: null, streamText: null, thinkingTrace: null },
+      });
+    }
+  }, [dispatch]);
+
+  // Subscribe default gateway client to events
+  useEffect(() => client.onEvent(handleGatewayChatEvent), [client, handleGatewayChatEvent]);
+  useEffect(() => client.onEvent(handleGatewayAgentEvent), [client, handleGatewayAgentEvent]);
+
+  // Subscribe per-agent pool clients to events
+  useEffect(() => pool.onEvent(handleGatewayChatEvent), [pool, handleGatewayChatEvent]);
+  useEffect(() => pool.onEvent(handleGatewayAgentEvent), [pool, handleGatewayAgentEvent]);
 
   // Zoom controls are available in the bottom-right of the canvas.
 
@@ -1010,6 +1074,327 @@ const AgentCanvasPage = () => {
     [project, renameTile]
   );
 
+  const handleParentChange = useCallback(
+    async (tileId: string, parentId: string | null) => {
+      if (!project) return;
+      dispatch({
+        type: "updateTile",
+        projectId: project.id,
+        tileId,
+        patch: { parentId },
+      });
+      try {
+        const result = await updateProjectTileParent(project.id, tileId, parentId);
+        if (result.warnings.length > 0) {
+          window.alert(result.warnings.join("\n"));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to update parent.";
+        dispatch({
+          type: "appendOutput",
+          projectId: project.id,
+          tileId,
+          line: `Parent update failed: ${msg}`,
+        });
+      }
+    },
+    [dispatch, project]
+  );
+
+  const handleLockToggle = useCallback(
+    async (tileId: string, locked: boolean) => {
+      if (!project) return;
+      const result = await updateTile(project.id, tileId, { locked });
+      if (!result) return;
+      if ("error" in result) {
+        window.alert(result.error);
+      }
+    },
+    [project, updateTile]
+  );
+
+  const handleTelegramTokenSave = useCallback(
+    async (tileId: string, token: string | null): Promise<boolean> => {
+      if (!project) return false;
+      const result = await updateTile(project.id, tileId, { telegramBotToken: token });
+      if (!result) return false;
+      if ("error" in result) {
+        window.alert(result.error);
+        return false;
+      }
+      return true;
+    },
+    [project, updateTile]
+  );
+
+  const handleAvatarImageChange = useCallback(
+    (tileId: string, url: string | null) => {
+      if (!project) return;
+      dispatch({
+        type: "updateTile",
+        projectId: project.id,
+        tileId,
+        patch: { avatarImageUrl: url },
+      });
+    },
+    [dispatch, project]
+  );
+
+  const handleImportAgent = useCallback(async () => {
+    if (!project) return;
+    setShowImportDialog(true);
+    setImportLoading(true);
+    try {
+      const result = await discoverClawBuilderAgents();
+      setDiscoveredAgents(result.agents);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to discover agents.";
+      window.alert(msg);
+      setDiscoveredAgents([]);
+    } finally {
+      setImportLoading(false);
+    }
+  }, [project]);
+
+  const handleImportAgentSelect = useCallback(
+    async (agent: DiscoveredAgent) => {
+      if (!project) return;
+      const moltyTile = project.tiles.find((t) => t.role === "overseer");
+      const parentTileId = moltyTile?.id ?? null;
+      try {
+        const result = await importClawBuilderAgent(
+          project.id,
+          agent,
+          parentTileId
+        );
+        dispatch({ type: "loadStore", store: result.store });
+        setShowImportDialog(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to import agent.";
+        window.alert(msg);
+      }
+    },
+    [dispatch, project]
+  );
+
+  const handleWorkflowAssign = useCallback(
+    async (tileId: string, workflowId: string) => {
+      if (!project) return;
+      const tile = project.tiles.find((t) => t.id === tileId);
+      if (!tile) return;
+      const current = tile.n8nWorkflowIds ?? [];
+      if (current.includes(workflowId)) return;
+      const next = [...current, workflowId];
+      dispatch({
+        type: "updateTile",
+        projectId: project.id,
+        tileId,
+        patch: { n8nWorkflowIds: next },
+      });
+      try {
+        await updateProjectTile(project.id, tileId, { n8nWorkflowIds: next });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to assign workflow.";
+        dispatch({
+          type: "updateTile",
+          projectId: project.id,
+          tileId,
+          patch: { n8nWorkflowIds: current },
+        });
+        window.alert(msg);
+      }
+    },
+    [dispatch, project]
+  );
+
+  const handleWorkflowUnassign = useCallback(
+    async (tileId: string, workflowId: string) => {
+      if (!project) return;
+      const tile = project.tiles.find((t) => t.id === tileId);
+      if (!tile) return;
+      const current = tile.n8nWorkflowIds ?? [];
+      const next = current.filter((id) => id !== workflowId);
+      dispatch({
+        type: "updateTile",
+        projectId: project.id,
+        tileId,
+        patch: { n8nWorkflowIds: next },
+      });
+      try {
+        await updateProjectTile(project.id, tileId, { n8nWorkflowIds: next });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to unassign workflow.";
+        dispatch({
+          type: "updateTile",
+          projectId: project.id,
+          tileId,
+          patch: { n8nWorkflowIds: current },
+        });
+        window.alert(msg);
+      }
+    },
+    [dispatch, project]
+  );
+
+  // --- SCRUM-MCP health polling ---
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      const ok = await checkScrumHealth();
+      if (!cancelled) setScrumConnected(ok);
+    };
+    void poll();
+    const interval = setInterval(poll, 15000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, []);
+
+  // --- Task Board handlers ---
+  const handleCreateTaskBoard = useCallback(() => {
+    if (!project) return;
+    if (project.taskBoard) return;
+    const board = {
+      id: crypto.randomUUID(),
+      teamName: project.name,
+      position: { x: -300, y: 100 },
+      size: { width: 560, height: 400 },
+      tasks: [],
+    };
+    dispatch({ type: "setTaskBoard", projectId: project.id, board });
+  }, [dispatch, project]);
+
+  const handleDeleteTaskBoard = useCallback(() => {
+    if (!project) return;
+    if (!window.confirm("Delete the task board? Tasks will be lost.")) return;
+    dispatch({ type: "setTaskBoard", projectId: project.id, board: null });
+  }, [dispatch, project]);
+
+  const handleTeamNameChange = useCallback((name: string) => {
+    if (!project) return;
+    dispatch({ type: "updateTaskBoard", projectId: project.id, patch: { teamName: name } });
+  }, [dispatch, project]);
+
+  const handleTaskBoardMove = useCallback((position: { x: number; y: number }) => {
+    if (!project) return;
+    dispatch({ type: "updateTaskBoard", projectId: project.id, patch: { position } });
+  }, [dispatch, project]);
+
+  const handleAddTask = useCallback(() => {
+    if (!project) return;
+    const task: BoardTask = {
+      id: crypto.randomUUID(),
+      title: "New task",
+      status: "todo",
+      priority: "medium",
+      assignedTileIds: [],
+      labels: [],
+      createdAt: Date.now(),
+    };
+    dispatch({ type: "addTask", projectId: project.id, task });
+  }, [dispatch, project]);
+
+  const handleUpdateTask = useCallback((taskId: string, patch: Partial<BoardTask>) => {
+    if (!project) return;
+    dispatch({ type: "updateTask", projectId: project.id, taskId, patch });
+
+    // Best-effort SCRUM sync for status changes
+    if (patch.status && scrumConnected) {
+      const task = project.taskBoard?.tasks.find((t) => t.id === taskId);
+      if (!task) return;
+
+      void (async () => {
+        try {
+          if (task.scrumTaskId) {
+            await updateScrumTaskStatus({
+              taskId: task.scrumTaskId,
+              status: patch.status!,
+            });
+          } else if (patch.status !== "backlog") {
+            const assignedTile =
+              task.assignedTileIds.length > 0
+                ? project.tiles.find((t) => t.id === task.assignedTileIds[0])
+                : null;
+            const result = await createScrumTask({
+              title: task.title,
+              description: task.description,
+              priority: task.priority,
+              assignedAgent: assignedTile?.agentId,
+            });
+            if (result.ok && result.data?.id) {
+              dispatch({
+                type: "updateTask",
+                projectId: project.id,
+                taskId,
+                patch: { scrumTaskId: result.data.id },
+              });
+            }
+          }
+        } catch {
+          // SCRUM sync is best-effort — failures don't block canvas
+        }
+      })();
+    }
+  }, [dispatch, project, scrumConnected]);
+
+  const handleRemoveTask = useCallback((taskId: string) => {
+    if (!project) return;
+    dispatch({ type: "removeTask", projectId: project.id, taskId });
+  }, [dispatch, project]);
+
+  // --- Sub-Project handlers ---
+  const handleCreateSubProject = useCallback(async () => {
+    if (!project) return;
+    const name = subProjectName.trim();
+    if (!name) return;
+    try {
+      const res = await fetch(`/api/projects/${project.id}/subprojects`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      if (!res.ok) throw new Error("Failed to create sub-project.");
+      const sp = (await res.json()) as SubProject;
+      dispatch({ type: "addSubProject", projectId: project.id, subProject: sp });
+      setSubProjectName("");
+      setShowSubProjectForm(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed.";
+      window.alert(msg);
+    }
+  }, [dispatch, project, subProjectName]);
+
+  const handleSubProjectMove = useCallback((id: string, position: { x: number; y: number }) => {
+    if (!project) return;
+    dispatch({ type: "updateSubProject", projectId: project.id, subProjectId: id, patch: { position } });
+  }, [dispatch, project]);
+
+  const handleSubProjectNameChange = useCallback((id: string, name: string) => {
+    if (!project) return;
+    dispatch({ type: "updateSubProject", projectId: project.id, subProjectId: id, patch: { name } });
+  }, [dispatch, project]);
+
+  const handleDeleteSubProject = useCallback((id: string) => {
+    if (!project) return;
+    dispatch({ type: "removeSubProject", projectId: project.id, subProjectId: id });
+  }, [dispatch, project]);
+
+  // --- Agent Swapping ---
+  const handleAgentSwap = useCallback((sourceId: string, targetId: string) => {
+    if (!project) return;
+    const source = project.tiles.find((t) => t.id === sourceId);
+    const target = project.tiles.find((t) => t.id === targetId);
+    if (!source || !target) return;
+    if (!window.confirm(`Replace ${target.name} with a new ${source.name} instance?`)) return;
+    dispatch({
+      type: "updateTile",
+      projectId: project.id,
+      tileId: targetId,
+      patch: {
+        name: source.name,
+        personaSlug: source.personaSlug ?? null,
+      },
+    });
+  }, [dispatch, project]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden">
       <CanvasFlow
@@ -1019,7 +1404,19 @@ const AgentCanvasPage = () => {
         viewportRef={viewportRef}
         selectedTileId={state.selectedTileId}
         canSend={status === "connected"}
-        models={gatewayModels}
+        models={mergedModels}
+        taskBoard={project?.taskBoard ?? null}
+        subProjects={project?.subProjects ?? []}
+        onTaskBoardMove={handleTaskBoardMove}
+        onTeamNameChange={handleTeamNameChange}
+        onAddTask={handleAddTask}
+        onUpdateTask={handleUpdateTask}
+        onRemoveTask={handleRemoveTask}
+        onDeleteBoard={handleDeleteTaskBoard}
+        onSubProjectMove={handleSubProjectMove}
+        onSubProjectNameChange={handleSubProjectNameChange}
+        onDeleteSubProject={handleDeleteSubProject}
+        onAgentSwap={handleAgentSwap}
         onSelectTile={(id) => dispatch({ type: "selectTile", tileId: id })}
         onMoveTile={(id, position) =>
           project
@@ -1079,6 +1476,12 @@ const AgentCanvasPage = () => {
         onThinkingChange={handleThinkingChange}
         onAvatarShuffle={handleAvatarShuffle}
         onNameShuffle={handleNameShuffle}
+        onParentChange={handleParentChange}
+        onLockToggle={handleLockToggle}
+        onTelegramTokenSave={handleTelegramTokenSave}
+        onAvatarImageChange={handleAvatarImageChange}
+        onWorkflowAssign={handleWorkflowAssign}
+        onWorkflowUnassign={handleWorkflowUnassign}
         onUpdateTransform={(patch) => dispatch({ type: "setCanvas", patch })}
       />
 
@@ -1088,6 +1491,13 @@ const AgentCanvasPage = () => {
             projects={state.projects.map((entry) => ({ id: entry.id, name: entry.name }))}
             activeProjectId={state.activeProjectId}
             status={status}
+            scrumConnected={scrumConnected}
+            hasTaskBoard={Boolean(project?.taskBoard)}
+            onCreateTaskBoard={handleCreateTaskBoard}
+            onCreateSubProject={() => {
+              setShowSubProjectForm((prev) => !prev);
+              setSubProjectName("");
+            }}
             onProjectChange={(projectId) =>
               dispatch({
                 type: "setActiveProject",
@@ -1108,6 +1518,7 @@ const AgentCanvasPage = () => {
             }}
             onDeleteProject={handleProjectDelete}
             onNewAgent={handleNewAgent}
+            onImportAgent={handleImportAgent}
             onCreateDiscordChannel={handleCreateDiscordChannel}
             canCreateDiscordChannel={Boolean(project && project.tiles.length > 0)}
           />
@@ -1204,6 +1615,105 @@ const AgentCanvasPage = () => {
           <div className="pointer-events-auto mx-auto w-full max-w-4xl">
             <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
               {errorMessage}
+            </div>
+          </div>
+        ) : null}
+
+        {showImportDialog ? (
+          <div className="pointer-events-auto mx-auto w-full max-w-5xl">
+            <div className="glass-panel px-6 py-6">
+              <div className="flex flex-col gap-4">
+                <div className="flex items-center justify-between">
+                  <div className="text-sm font-semibold text-slate-700">
+                    Import Agent
+                  </div>
+                  <button
+                    className="rounded-full border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-600"
+                    type="button"
+                    onClick={() => setShowImportDialog(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+                {importLoading ? (
+                  <div className="text-xs text-slate-500">Discovering agents...</div>
+                ) : discoveredAgents.length === 0 ? (
+                  <div className="text-xs text-slate-500">
+                    No agents found. Use{" "}
+                    <a
+                      href="http://127.0.0.1:3779/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-violet-600 underline hover:text-violet-700"
+                    >
+                      Agent Builder
+                    </a>{" "}
+                    to create agents first.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {discoveredAgents.map((agent) => (
+                      <div
+                        key={agent.slug}
+                        className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white/80 px-4 py-3"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold text-slate-800">
+                            {agent.profileName}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {agent.gatewayPort ? `Port ${agent.gatewayPort}` : "PersonaBuilder"} &middot; {agent.slug}
+                            {agent.serviceName ? ` &middot; ${agent.serviceName}` : ""}
+                          </div>
+                        </div>
+                        <button
+                          className="rounded-full bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-700"
+                          type="button"
+                          onClick={() => void handleImportAgentSelect(agent)}
+                        >
+                          Import
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {showSubProjectForm ? (
+          <div className="pointer-events-auto mx-auto w-full max-w-5xl">
+            <div className="glass-panel px-6 py-6">
+              <div className="flex flex-col gap-4">
+                <div className="grid gap-4">
+                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
+                    Sub-project name
+                    <input
+                      className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
+                      value={subProjectName}
+                      onChange={(event) => setSubProjectName(event.target.value)}
+                      placeholder="e.g. backend-api"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    className="rounded-full bg-emerald-600 px-5 py-2 text-sm font-semibold text-white"
+                    type="button"
+                    onClick={handleCreateSubProject}
+                  >
+                    Create Sub-Project
+                  </button>
+                  <button
+                    className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
+                    type="button"
+                    onClick={() => setShowSubProjectForm(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         ) : null}

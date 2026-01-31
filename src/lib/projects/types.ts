@@ -1,4 +1,66 @@
-export type ProjectTileRole = "coding" | "research" | "marketing";
+// ---------- Task Board ----------
+
+export type TaskStatus = "backlog" | "todo" | "in_progress" | "review" | "done" | "cancelled";
+export type TaskPriority = "critical" | "high" | "medium" | "low";
+
+export type BoardTask = {
+  id: string;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assignedTileIds: string[];
+  labels: string[];
+  storyPoints?: number;
+  scrumTaskId?: string;
+  createdAt: number;
+  startedAt?: number;
+  completedAt?: number;
+};
+
+export type TaskBoard = {
+  id: string;
+  teamName: string;
+  position: { x: number; y: number };
+  size: { width: number; height: number };
+  tasks: BoardTask[];
+};
+
+// ---------- Sub-Project Folders ----------
+
+export type SubProject = {
+  id: string;
+  name: string;
+  folderPath: string;
+  position: { x: number; y: number };
+  connectedTileIds: string[];
+  connectedTaskBoardId?: string;
+  createdAt: number;
+};
+
+// ---------- Agent Instance Stats ----------
+
+export type AgentInstanceStats = {
+  tasksCompleted: number;
+  tasksInProgress: number;
+  learnings: string[];
+  lastActiveAt?: number;
+  totalMessages: number;
+};
+
+// ---------- Tile & Project ----------
+
+export type ProjectTileRole = "coding" | "research" | "marketing" | "overseer";
+
+export type ProjectTileSource = "studio" | "clawbuilder";
+
+export type ProjectTileClawMeta = {
+  profileSlug: string;
+  stateDir: string;
+  gatewayPort: number;
+  gatewayToken?: string | null;
+  serviceName?: string | null;
+};
 
 export type ProjectTile = {
   id: string;
@@ -9,8 +71,17 @@ export type ProjectTile = {
   model?: string | null;
   thinkingLevel?: string | null;
   avatarSeed?: string | null;
+  avatarImageUrl?: string | null;
+  telegramBotToken?: string | null;
+  locked?: boolean;
   position: { x: number; y: number };
   size: { width: number; height: number };
+  parentId?: string | null;
+  source?: ProjectTileSource | null;
+  clawMeta?: ProjectTileClawMeta | null;
+  n8nWorkflowIds?: string[];
+  instanceStats?: AgentInstanceStats | null;
+  personaSlug?: string | null;
 };
 
 export type Project = {
@@ -20,6 +91,8 @@ export type Project = {
   createdAt: number;
   updatedAt: number;
   tiles: ProjectTile[];
+  taskBoard?: TaskBoard | null;
+  subProjects?: SubProject[];
 };
 
 export type ProjectsStore = {
@@ -59,6 +132,16 @@ export type ProjectDiscordChannelCreateResult = {
 export type ProjectTileCreatePayload = {
   name: string;
   role: ProjectTileRole;
+  parentId?: string | null;
+  source?: ProjectTileSource | null;
+  stateDir?: string | null;
+  gatewayPort?: number | null;
+  gatewayToken?: string | null;
+  personaSlug?: string | null;
+  personaSource?: string | null;
+  model?: string | null;
+  telegramBotToken?: string | null;
+  serviceName?: string | null;
 };
 
 export type ProjectTileCreateResult = {
@@ -75,6 +158,12 @@ export type ProjectTileDeleteResult = {
 export type ProjectTileUpdatePayload = {
   name?: string;
   avatarSeed?: string | null;
+  avatarImageUrl?: string | null;
+  telegramBotToken?: string | null;
+  locked?: boolean;
+  parentId?: string | null;
+  n8nWorkflowIds?: string[];
+  instanceStats?: AgentInstanceStats | null;
 };
 
 export type ProjectTileUpdateResult = {

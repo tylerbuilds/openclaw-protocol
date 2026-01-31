@@ -25,6 +25,10 @@ export async function DELETE(
     }
     const { store, projectId: resolvedProjectId, tileId: resolvedTileId, tile } = resolved;
 
+    if (tile.locked) {
+      return NextResponse.json({ error: "Agent is locked." }, { status: 403 });
+    }
+
     const warnings: string[] = [];
     const agentIds = collectAgentIdsAndDeleteArtifacts(
       resolvedProjectId,
@@ -64,9 +68,27 @@ export async function PATCH(
     const name = typeof body?.name === "string" ? body.name.trim() : "";
     const avatarSeed =
       typeof body?.avatarSeed === "string" ? body.avatarSeed.trim() : "";
-    if (!name && !avatarSeed) {
+    const hasParentId = body?.parentId !== undefined;
+    const parentId = hasParentId
+      ? (typeof body.parentId === "string" ? body.parentId.trim() || null : null)
+      : undefined;
+    const hasLocked = typeof body?.locked === "boolean";
+    const hasTelegramBotToken = body?.telegramBotToken !== undefined;
+    const telegramBotToken = hasTelegramBotToken
+      ? (typeof body.telegramBotToken === "string" ? body.telegramBotToken.trim() || null : null)
+      : undefined;
+    const hasAvatarImageUrl = body?.avatarImageUrl !== undefined;
+    const avatarImageUrl = hasAvatarImageUrl
+      ? (typeof body.avatarImageUrl === "string" ? body.avatarImageUrl.trim() || null : null)
+      : undefined;
+    const hasN8nWorkflowIds = Array.isArray(body?.n8nWorkflowIds);
+    const n8nWorkflowIds = hasN8nWorkflowIds
+      ? (body.n8nWorkflowIds as string[]).filter((id) => typeof id === "string" && id.trim())
+      : undefined;
+
+    if (!name && !avatarSeed && !hasParentId && !hasLocked && !hasTelegramBotToken && !hasAvatarImageUrl && !hasN8nWorkflowIds) {
       return NextResponse.json(
-        { error: "Tile update requires a name or avatar seed." },
+        { error: "Tile update requires at least one field." },
         { status: 400 }
       );
     }
@@ -79,6 +101,45 @@ export async function PATCH(
       return resolved.response;
     }
     const { store, projectId: resolvedProjectId, tileId: resolvedTileId, tile } = resolved;
+
+    // Lock enforcement: when locked, only the `locked` field itself can be toggled
+    if (tile.locked && !hasLocked) {
+      const hasProtectedField = name || avatarSeed || hasParentId || hasTelegramBotToken || hasAvatarImageUrl || hasN8nWorkflowIds;
+      if (hasProtectedField) {
+        return NextResponse.json({ error: "Agent is locked." }, { status: 403 });
+      }
+    }
+    if (tile.locked && hasLocked && !body.locked) {
+      // Unlocking is always allowed — fall through
+    } else if (tile.locked) {
+      const hasProtectedField = name || avatarSeed || hasParentId || hasTelegramBotToken || hasAvatarImageUrl || hasN8nWorkflowIds;
+      if (hasProtectedField) {
+        return NextResponse.json({ error: "Agent is locked." }, { status: 403 });
+      }
+    }
+
+    if (hasParentId && parentId !== undefined) {
+      if (parentId === resolvedTileId) {
+        return NextResponse.json({ error: "A tile cannot be its own parent." }, { status: 400 });
+      }
+      if (parentId !== null) {
+        const project = store.projects.find((p) => p.id === resolvedProjectId);
+        if (!project?.tiles.some((t) => t.id === parentId)) {
+          return NextResponse.json({ error: "Parent tile not found in project." }, { status: 400 });
+        }
+        // Walk parent chain to detect cycles
+        let cursor: string | null = parentId;
+        const visited = new Set<string>([resolvedTileId]);
+        while (cursor) {
+          if (visited.has(cursor)) {
+            return NextResponse.json({ error: "Circular parent chain detected." }, { status: 400 });
+          }
+          visited.add(cursor);
+          const parentTile = project.tiles.find((t) => t.id === cursor);
+          cursor = parentTile?.parentId ?? null;
+        }
+      }
+    }
 
     const warnings: string[] = [];
     if (name) {
@@ -96,9 +157,31 @@ export async function PATCH(
       warnings.push(...configWarnings);
     }
 
-    const patch = {
+    // Wire Telegram bot token into moltbot gateway config
+    if (hasTelegramBotToken) {
+      const { warnings: tgWarnings } = updateClawdbotConfig((config) => {
+        const channels = (config.channels ?? {}) as Record<string, unknown>;
+        const telegram = (channels.telegram ?? {}) as Record<string, unknown>;
+        if (telegramBotToken) {
+          telegram.botToken = telegramBotToken;
+        } else {
+          delete telegram.botToken;
+        }
+        channels.telegram = telegram;
+        config.channels = channels;
+        return true;
+      });
+      warnings.push(...tgWarnings);
+    }
+
+    const patch: Record<string, unknown> = {
       ...(name ? { name } : {}),
       ...(avatarSeed ? { avatarSeed } : {}),
+      ...(hasParentId ? { parentId: parentId ?? null } : {}),
+      ...(hasLocked ? { locked: body.locked } : {}),
+      ...(hasTelegramBotToken ? { telegramBotToken: telegramBotToken ?? null } : {}),
+      ...(hasAvatarImageUrl ? { avatarImageUrl: avatarImageUrl ?? null } : {}),
+      ...(hasN8nWorkflowIds ? { n8nWorkflowIds } : {}),
     };
     const nextStore = updateTileInProject(
       store,
@@ -107,9 +190,24 @@ export async function PATCH(
       patch
     );
     saveStore(nextStore);
-    return NextResponse.json({ store: nextStore, warnings });
+
+    // Mask telegramBotToken in response
+    const responseStore = {
+      ...nextStore,
+      projects: nextStore.projects.map((p) => ({
+        ...p,
+        tiles: p.tiles.map((t) => {
+          if (!t.telegramBotToken) return t;
+          const masked = t.telegramBotToken.length > 4
+            ? "•".repeat(t.telegramBotToken.length - 4) + t.telegramBotToken.slice(-4)
+            : "•".repeat(t.telegramBotToken.length);
+          return { ...t, telegramBotToken: masked };
+        }),
+      })),
+    };
+    return NextResponse.json({ store: responseStore, warnings });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to rename tile.";
+    const message = err instanceof Error ? err.message : "Failed to update tile.";
     logger.error(message);
     return NextResponse.json({ error: message }, { status: 500 });
   }

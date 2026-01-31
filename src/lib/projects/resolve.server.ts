@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import type { Project, ProjectTile, ProjectsStore } from "@/lib/projects/types";
-import { loadStore } from "@/app/api/projects/store";
+import { loadStore, normalizeProjectsStore } from "@/app/api/projects/store";
 
 export type ResolveError = { status: number; message: string };
 
@@ -126,7 +126,7 @@ export const resolveProjectFromParams = async (
   params: Promise<{ projectId: string }>
 ): Promise<ProjectResolveWithStoreResponse> => {
   const { projectId } = await params;
-  const store = loadStore();
+  const store = normalizeProjectsStore(loadStore());
   const resolved = resolveProjectOrResponse(store, projectId);
   if (!resolved.ok) {
     return resolved;
@@ -138,7 +138,7 @@ export const resolveProjectTileFromParams = async (
   params: Promise<{ projectId: string; tileId: string }>
 ): Promise<ProjectTileResolveWithStoreResponse> => {
   const { projectId, tileId } = await params;
-  const store = loadStore();
+  const store = normalizeProjectsStore(loadStore());
   const resolved = resolveProjectTileOrResponse(store, projectId, tileId);
   if (!resolved.ok) {
     return resolved;

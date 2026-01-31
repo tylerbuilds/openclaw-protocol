@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 
-import fs from "node:fs";
-
 import { logger } from "@/lib/logger";
 import { resolveAgentWorkspaceDir } from "@/lib/projects/agentWorkspace";
 import {
+  provisionWorkspaceFiles,
   readWorkspaceFiles,
   writeWorkspaceFiles,
+  syncWorkspaceFilesToStateDir,
 } from "@/lib/projects/workspaceFiles.server";
 import { resolveProjectTileFromParams } from "@/lib/projects/resolve.server";
 import type { ProjectTileWorkspaceFilesUpdatePayload } from "@/lib/projects/types";
@@ -24,9 +24,7 @@ export async function GET(
     }
     const { projectId: resolvedProjectId, tile } = resolved;
     const workspaceDir = resolveAgentWorkspaceDir(resolvedProjectId, tile.agentId);
-    if (!fs.existsSync(workspaceDir)) {
-      return NextResponse.json({ error: "Agent workspace not found." }, { status: 404 });
-    }
+    provisionWorkspaceFiles(workspaceDir);
     const files = readWorkspaceFiles(workspaceDir);
     return NextResponse.json({ files });
   } catch (err) {
@@ -47,9 +45,7 @@ export async function PUT(
     }
     const { projectId: resolvedProjectId, tile } = resolved;
     const workspaceDir = resolveAgentWorkspaceDir(resolvedProjectId, tile.agentId);
-    if (!fs.existsSync(workspaceDir)) {
-      return NextResponse.json({ error: "Agent workspace not found." }, { status: 404 });
-    }
+    provisionWorkspaceFiles(workspaceDir);
 
     const body = (await request.json()) as ProjectTileWorkspaceFilesUpdatePayload;
     if (!body || !Array.isArray(body.files)) {
@@ -60,6 +56,15 @@ export async function PUT(
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
+
+    // Sync workspace files back to clawbuilder state directory
+    if (tile.clawMeta?.stateDir) {
+      const sync = syncWorkspaceFilesToStateDir(tile.clawMeta.stateDir, body.files);
+      if (sync.warnings.length > 0) {
+        logger.warn(`Workspace sync: ${sync.warnings.join(" ")}`);
+      }
+    }
+
     return NextResponse.json({ files: result.files });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to save workspace files.";

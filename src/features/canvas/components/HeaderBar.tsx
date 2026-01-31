@@ -4,13 +4,18 @@ type HeaderBarProps = {
   projects: Array<{ id: string; name: string }>;
   activeProjectId: string | null;
   status: GatewayStatus;
+  scrumConnected?: boolean;
+  hasTaskBoard?: boolean;
   onProjectChange: (projectId: string) => void;
   onCreateProject: () => void;
   onOpenProject: () => void;
   onDeleteProject: () => void;
   onNewAgent: () => void;
+  onImportAgent: () => void;
   onCreateDiscordChannel: () => void;
   canCreateDiscordChannel: boolean;
+  onCreateTaskBoard?: () => void;
+  onCreateSubProject?: () => void;
 };
 
 const statusDotStyles: Record<GatewayStatus, string> = {
@@ -29,13 +34,18 @@ export const HeaderBar = ({
   projects,
   activeProjectId,
   status,
+  scrumConnected,
+  hasTaskBoard,
   onProjectChange,
   onCreateProject,
   onOpenProject,
   onDeleteProject,
   onNewAgent,
+  onImportAgent,
   onCreateDiscordChannel,
   canCreateDiscordChannel,
+  onCreateTaskBoard,
+  onCreateSubProject,
 }: HeaderBarProps) => {
   const hasProjects = projects.length > 0;
   return (
@@ -70,7 +80,7 @@ export const HeaderBar = ({
           )}
         </div>
 
-        <div className="flex items-center justify-center">
+        <div className="flex items-center justify-center gap-2">
           <div className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/70 px-3 py-1 text-xs font-semibold uppercase text-slate-600">
             <span
               className={`h-2 w-2 rounded-full ${statusDotStyles[status]}`}
@@ -78,6 +88,15 @@ export const HeaderBar = ({
             />
             {statusLabel[status]}
           </div>
+          {scrumConnected !== undefined && (
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/70 px-2.5 py-1 text-[10px] font-semibold uppercase text-slate-500">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${scrumConnected ? "bg-violet-400" : "bg-slate-300"}`}
+                aria-hidden="true"
+              />
+              SCRUM
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2">
@@ -89,6 +108,42 @@ export const HeaderBar = ({
           >
             New Agent
           </button>
+          <button
+            className="rounded-full border border-violet-300 bg-violet-50 px-4 py-2 text-sm font-semibold text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-60"
+            type="button"
+            onClick={onImportAgent}
+            disabled={!activeProjectId}
+          >
+            Import Agent
+          </button>
+          {!hasTaskBoard && onCreateTaskBoard ? (
+            <button
+              className="rounded-full border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-60"
+              type="button"
+              onClick={onCreateTaskBoard}
+              disabled={!activeProjectId}
+            >
+              Task Board
+            </button>
+          ) : null}
+          {onCreateSubProject ? (
+            <button
+              className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+              type="button"
+              onClick={onCreateSubProject}
+              disabled={!activeProjectId}
+            >
+              New Project
+            </button>
+          ) : null}
+          <a
+            className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-700 transition hover:bg-amber-100"
+            href="http://127.0.0.1:3779/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Agent Builder
+          </a>
           <details className="relative">
             <summary className="flex h-10 items-center gap-2 rounded-full border border-slate-300 bg-white/80 px-4 text-sm font-semibold text-slate-700 transition hover:border-slate-400 [&::-webkit-details-marker]:hidden">
               Workspaces

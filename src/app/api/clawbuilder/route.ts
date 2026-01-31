@@ -1,0 +1,190 @@
+import { NextResponse } from "next/server";
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { logger } from "@/lib/logger";
+import type { ProjectTileClawMeta } from "@/lib/projects/types";
+
+export const runtime = "nodejs";
+
+const CLAWDBOT_DIR_PREFIX = ".clawdbot-";
+const CONFIG_FILENAMES = ["moltbot.json", "openclaw.json", "clawdbot.json"] as const;
+
+export type DiscoveredAgent = {
+  slug: string;
+  profileName: string;
+  stateDir: string;
+  gatewayPort: number;
+  gatewayToken?: string | null;
+  serviceName?: string | null;
+  personaSource?: string | null;
+  defaultModel?: string | null;
+  telegramBotToken?: string | null;
+};
+
+type AgentConfig = {
+  // personabuilder format
+  profile?: { name?: string };
+  persona?: { source?: string };
+  // clawbuilder format
+  meta?: { profile?: string; createdBy?: string };
+  agents?: { defaults?: { model?: string } };
+  channels?: { telegram?: { botToken?: string } };
+  // shared
+  gateway?: { port?: number; auth?: { token?: string } };
+  service?: { name?: string };
+  models?: Record<string, unknown>;
+};
+
+const resolveProfileName = (config: AgentConfig, slug: string): string => {
+  // personabuilder stores profile.name
+  if (config.profile?.name) return config.profile.name;
+  // clawbuilder stores meta.profile as a slug string
+  if (config.meta?.profile && typeof config.meta.profile === "string") return config.meta.profile;
+  return slug;
+};
+
+const resolveDefaultModel = (config: AgentConfig): string | null => {
+  const model = config.agents?.defaults?.model;
+  if (typeof model === "string" && model.trim()) return model.trim();
+  return null;
+};
+
+const readAgentConfig = (dir: string): AgentConfig | null => {
+  for (const filename of CONFIG_FILENAMES) {
+    const configPath = path.join(dir, filename);
+    if (fs.existsSync(configPath)) {
+      try {
+        const raw = fs.readFileSync(configPath, "utf8");
+        return JSON.parse(raw) as AgentConfig;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+};
+
+const discoverAgents = (): DiscoveredAgent[] => {
+  const home = os.homedir();
+  const agents: DiscoveredAgent[] = [];
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(home, { withFileTypes: true });
+  } catch {
+    return agents;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (!entry.name.startsWith(CLAWDBOT_DIR_PREFIX)) continue;
+
+    const slug = entry.name.slice(CLAWDBOT_DIR_PREFIX.length);
+    if (!slug) continue;
+
+    const dir = path.join(home, entry.name);
+    const config = readAgentConfig(dir);
+    if (!config) continue;
+
+    const gatewayPort = config.gateway?.port ?? 0;
+
+    agents.push({
+      slug,
+      profileName: resolveProfileName(config, slug),
+      stateDir: dir,
+      gatewayPort,
+      gatewayToken: config.gateway?.auth?.token ?? null,
+      serviceName: config.service?.name ?? null,
+      personaSource: config.persona?.source ?? null,
+      defaultModel: resolveDefaultModel(config),
+      telegramBotToken: config.channels?.telegram?.botToken ?? null,
+    });
+  }
+
+  return agents;
+};
+
+export async function GET() {
+  try {
+    const agents = discoverAgents();
+    return NextResponse.json({ agents });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to discover ClawBuilder agents.";
+    logger.error(message);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+type DeployPayload = {
+  projectId: string;
+  name: string;
+  slug: string;
+  parentTileId?: string | null;
+};
+
+const CLAWBUILDER_URL =
+  process.env.CLAWBUILDER_URL ?? "http://127.0.0.1:3778";
+
+export async function POST(request: Request) {
+  try {
+    const body = (await request.json()) as DeployPayload;
+    const { projectId, name, slug, parentTileId } = body;
+
+    if (!projectId || !name || !slug) {
+      return NextResponse.json(
+        { error: "projectId, name, and slug are required." },
+        { status: 400 }
+      );
+    }
+
+    const deployRes = await fetch(`${CLAWBUILDER_URL}/api/deploy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, slug }),
+    });
+
+    const deployData = (await deployRes.json()) as Record<string, unknown>;
+
+    if (!deployRes.ok) {
+      const errMsg =
+        typeof deployData?.error === "string"
+          ? deployData.error
+          : `ClawBuilder deploy failed with status ${deployRes.status}.`;
+      return NextResponse.json({ error: errMsg }, { status: deployRes.status });
+    }
+
+    const gatewayPort =
+      typeof deployData?.gatewayPort === "number" ? deployData.gatewayPort : 0;
+    const stateDir =
+      typeof deployData?.stateDir === "string"
+        ? deployData.stateDir
+        : path.join(os.homedir(), `${CLAWDBOT_DIR_PREFIX}${slug}`);
+
+    const clawMeta: ProjectTileClawMeta = {
+      profileSlug: slug,
+      stateDir,
+      gatewayPort,
+      serviceName:
+        typeof deployData?.serviceName === "string"
+          ? deployData.serviceName
+          : null,
+    };
+
+    return NextResponse.json({
+      deployed: true,
+      slug,
+      clawMeta,
+      parentTileId: parentTileId ?? null,
+      log: deployData,
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to deploy ClawBuilder agent.";
+    logger.error(message);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

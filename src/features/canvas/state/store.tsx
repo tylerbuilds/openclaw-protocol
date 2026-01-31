@@ -11,7 +11,14 @@ import {
   type ReactNode,
 } from "react";
 
-import type { Project, ProjectTile, ProjectsStore } from "@/lib/projects/types";
+import type {
+  Project,
+  ProjectTile,
+  ProjectsStore,
+  TaskBoard,
+  BoardTask,
+  SubProject,
+} from "@/lib/projects/types";
 import { CANVAS_BASE_ZOOM } from "@/lib/canvasDefaults";
 import { MAX_TILE_HEIGHT, MIN_TILE_SIZE } from "@/lib/canvasTileDefaults";
 import {
@@ -44,6 +51,8 @@ export type AgentTile = ProjectTile & {
 
 export type ProjectRuntime = Omit<Project, "tiles"> & {
   tiles: AgentTile[];
+  taskBoard?: TaskBoard | null;
+  subProjects?: SubProject[];
 };
 
 export type CanvasTransform = {
@@ -74,7 +83,17 @@ type Action =
   | { type: "appendOutput"; projectId: string; tileId: string; line: string }
   | { type: "setStream"; projectId: string; tileId: string; value: string | null }
   | { type: "selectTile"; tileId: string | null }
-  | { type: "setCanvas"; patch: Partial<CanvasTransform> };
+  | { type: "setCanvas"; patch: Partial<CanvasTransform> }
+  // Task Board
+  | { type: "setTaskBoard"; projectId: string; board: TaskBoard | null }
+  | { type: "updateTaskBoard"; projectId: string; patch: Partial<TaskBoard> }
+  | { type: "addTask"; projectId: string; task: BoardTask }
+  | { type: "updateTask"; projectId: string; taskId: string; patch: Partial<BoardTask> }
+  | { type: "removeTask"; projectId: string; taskId: string }
+  // Sub-Projects
+  | { type: "addSubProject"; projectId: string; subProject: SubProject }
+  | { type: "updateSubProject"; projectId: string; subProjectId: string; patch: Partial<SubProject> }
+  | { type: "removeSubProject"; projectId: string; subProjectId: string };
 
 const initialState: CanvasState = {
   projects: [],
@@ -103,6 +122,15 @@ const createRuntimeTile = (tile: ProjectTile): AgentTile => ({
   model: tile.model ?? "openai-codex/gpt-5.2-codex",
   thinkingLevel: tile.thinkingLevel ?? "low",
   avatarSeed: tile.avatarSeed ?? tile.agentId,
+  avatarImageUrl: tile.avatarImageUrl ?? null,
+  telegramBotToken: tile.telegramBotToken ?? null,
+  locked: tile.locked ?? false,
+  parentId: tile.parentId ?? null,
+  source: tile.source ?? null,
+  clawMeta: tile.clawMeta ?? null,
+  n8nWorkflowIds: tile.n8nWorkflowIds ?? [],
+  instanceStats: tile.instanceStats ?? null,
+  personaSlug: tile.personaSlug ?? null,
   status: "idle",
   outputLines: [],
   lastResult: null,
@@ -117,6 +145,8 @@ const createRuntimeTile = (tile: ProjectTile): AgentTile => ({
 const hydrateProject = (project: Project): ProjectRuntime => ({
   ...project,
   tiles: Array.isArray(project.tiles) ? project.tiles.map(createRuntimeTile) : [],
+  taskBoard: project.taskBoard ?? null,
+  subProjects: Array.isArray(project.subProjects) ? project.subProjects : [],
 });
 
 const dehydrateStore = (state: CanvasState): ProjectsStore => ({
@@ -128,6 +158,8 @@ const dehydrateStore = (state: CanvasState): ProjectsStore => ({
     repoPath: project.repoPath,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
+    taskBoard: project.taskBoard ?? null,
+    subProjects: project.subProjects ?? [],
     tiles: project.tiles.map((tile) => ({
       id: tile.id,
       name: tile.name,
@@ -137,8 +169,17 @@ const dehydrateStore = (state: CanvasState): ProjectsStore => ({
       model: tile.model ?? null,
       thinkingLevel: tile.thinkingLevel ?? null,
       avatarSeed: tile.avatarSeed ?? null,
+      avatarImageUrl: tile.avatarImageUrl ?? null,
+      telegramBotToken: tile.telegramBotToken ?? null,
+      locked: tile.locked ?? false,
       position: tile.position,
       size: tile.size,
+      parentId: tile.parentId ?? null,
+      source: tile.source ?? null,
+      clawMeta: tile.clawMeta ?? null,
+      n8nWorkflowIds: tile.n8nWorkflowIds ?? [],
+      instanceStats: tile.instanceStats ?? null,
+      personaSlug: tile.personaSlug ?? null,
     })),
   })),
 });
@@ -263,6 +304,111 @@ const reducer = (state: CanvasState, action: Action): CanvasState => {
       return { ...state, selectedTileId: action.tileId };
     case "setCanvas":
       return { ...state, canvas: { ...state.canvas, ...action.patch } };
+    // Task Board actions
+    case "setTaskBoard":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? { ...project, taskBoard: action.board, updatedAt: Date.now() }
+            : project
+        )
+      );
+    case "updateTaskBoard":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId && project.taskBoard
+            ? { ...project, taskBoard: { ...project.taskBoard, ...action.patch }, updatedAt: Date.now() }
+            : project
+        )
+      );
+    case "addTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId && project.taskBoard
+            ? {
+                ...project,
+                taskBoard: {
+                  ...project.taskBoard,
+                  tasks: [...project.taskBoard.tasks, action.task],
+                },
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "updateTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId && project.taskBoard
+            ? {
+                ...project,
+                taskBoard: {
+                  ...project.taskBoard,
+                  tasks: project.taskBoard.tasks.map((task) =>
+                    task.id === action.taskId ? { ...task, ...action.patch } : task
+                  ),
+                },
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "removeTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId && project.taskBoard
+            ? {
+                ...project,
+                taskBoard: {
+                  ...project.taskBoard,
+                  tasks: project.taskBoard.tasks.filter((task) => task.id !== action.taskId),
+                },
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    // Sub-Project actions
+    case "addSubProject":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                subProjects: [...(project.subProjects ?? []), action.subProject],
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "updateSubProject":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                subProjects: (project.subProjects ?? []).map((sp) =>
+                  sp.id === action.subProjectId ? { ...sp, ...action.patch } : sp
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "removeSubProject":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                subProjects: (project.subProjects ?? []).filter(
+                  (sp) => sp.id !== action.subProjectId
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
     default:
       return state;
   }
@@ -293,7 +439,12 @@ type StoreContextValue = {
   updateTile: (
     projectId: string,
     tileId: string,
-    payload: { avatarSeed?: string | null }
+    payload: {
+      avatarSeed?: string | null;
+      avatarImageUrl?: string | null;
+      telegramBotToken?: string | null;
+      locked?: boolean;
+    }
   ) => Promise<{ warnings: string[] } | { error: string } | null>;
 };
 
@@ -418,7 +569,12 @@ export const AgentCanvasProvider = ({ children }: { children: ReactNode }) => {
     async (
       projectId: string,
       tileId: string,
-      payload: { avatarSeed?: string | null }
+      payload: {
+        avatarSeed?: string | null;
+        avatarImageUrl?: string | null;
+        telegramBotToken?: string | null;
+        locked?: boolean;
+      }
     ) => {
       const project = state.projects.find((item) => item.id === projectId);
       const tile = project?.tiles.find((item) => item.id === tileId);
@@ -435,7 +591,12 @@ export const AgentCanvasProvider = ({ children }: { children: ReactNode }) => {
             type: "updateTile",
             projectId,
             tileId,
-            patch: { avatarSeed: tile.avatarSeed ?? null },
+            patch: {
+              avatarSeed: tile.avatarSeed ?? null,
+              avatarImageUrl: tile.avatarImageUrl ?? null,
+              telegramBotToken: tile.telegramBotToken ?? null,
+              locked: tile.locked ?? false,
+            },
           });
         }
         dispatch({ type: "setError", error: message });
