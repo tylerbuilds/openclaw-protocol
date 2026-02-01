@@ -47,6 +47,8 @@ type CanvasFlowProps = {
   onUpdateTask?: (taskId: string, patch: Partial<BoardTask>) => void;
   onRemoveTask?: (taskId: string) => void;
   onDeleteBoard?: () => void;
+  onAddComment?: (taskId: string, text: string) => void;
+  onMarkCommentsRead?: (taskId: string) => void;
   // Sub-Projects
   onSubProjectMove?: (id: string, position: TilePosition) => void;
   onSubProjectNameChange?: (id: string, name: string) => void;
@@ -80,6 +82,7 @@ type CanvasFlowProps = {
   onAvatarImageChange: (id: string, url: string | null) => void;
   onWorkflowAssign: (id: string, workflowId: string) => void;
   onWorkflowUnassign: (id: string, workflowId: string) => void;
+  onClearChat: (id: string) => void;
   onUpdateTransform: (patch: Partial<CanvasTransform>) => void;
 };
 
@@ -106,6 +109,8 @@ const CanvasFlowInner = ({
   onUpdateTask,
   onRemoveTask,
   onDeleteBoard,
+  onAddComment,
+  onMarkCommentsRead,
   onSubProjectMove,
   onSubProjectNameChange,
   onDeleteSubProject,
@@ -134,6 +139,7 @@ const CanvasFlowInner = ({
   onAvatarImageChange,
   onWorkflowAssign,
   onWorkflowUnassign,
+  onClearChat,
   onUpdateTransform,
 }: CanvasFlowProps) => {
   const nodeTypes = useMemo(
@@ -164,12 +170,15 @@ const CanvasFlowInner = ({
     onAvatarImageChange,
     onWorkflowAssign,
     onWorkflowUnassign,
+    onClearChat,
     onTaskBoardMove,
     onTeamNameChange,
     onAddTask,
     onUpdateTask,
     onRemoveTask,
     onDeleteBoard,
+    onAddComment,
+    onMarkCommentsRead,
     onSubProjectMove,
     onSubProjectNameChange,
     onDeleteSubProject,
@@ -200,12 +209,15 @@ const CanvasFlowInner = ({
       onAvatarImageChange,
       onWorkflowAssign,
       onWorkflowUnassign,
+      onClearChat,
       onTaskBoardMove,
       onTeamNameChange,
       onAddTask,
       onUpdateTask,
       onRemoveTask,
       onDeleteBoard,
+      onAddComment,
+      onMarkCommentsRead,
       onSubProjectMove,
       onSubProjectNameChange,
       onDeleteSubProject,
@@ -234,12 +246,15 @@ const CanvasFlowInner = ({
     onAvatarImageChange,
     onWorkflowAssign,
     onWorkflowUnassign,
+    onClearChat,
     onTaskBoardMove,
     onTeamNameChange,
     onAddTask,
     onUpdateTask,
     onRemoveTask,
     onDeleteBoard,
+    onAddComment,
+    onMarkCommentsRead,
     onSubProjectMove,
     onSubProjectNameChange,
     onDeleteSubProject,
@@ -429,6 +444,7 @@ const CanvasFlowInner = ({
           handlersRef.current.onWorkflowAssign(tile.id, workflowId),
         onWorkflowUnassign: (workflowId: string) =>
           handlersRef.current.onWorkflowUnassign(tile.id, workflowId),
+        onClearChat: () => handlersRef.current.onClearChat(tile.id),
       } satisfies AgentTileNodeData,
     }));
 
@@ -452,6 +468,10 @@ const CanvasFlowInner = ({
             handlersRef.current.onUpdateTask?.(taskId, patch),
           onRemoveTask: (taskId: string) => handlersRef.current.onRemoveTask?.(taskId),
           onDeleteBoard: () => handlersRef.current.onDeleteBoard?.(),
+          onAddComment: (taskId: string, text: string) =>
+            handlersRef.current.onAddComment?.(taskId, text),
+          onMarkCommentsRead: (taskId: string) =>
+            handlersRef.current.onMarkCommentsRead?.(taskId),
         } satisfies TaskBoardNodeData,
       });
     }

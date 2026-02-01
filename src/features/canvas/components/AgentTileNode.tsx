@@ -28,6 +28,7 @@ export type AgentTileNodeData = {
   onAvatarImageChange: (url: string | null) => void;
   onWorkflowAssign: (workflowId: string) => void;
   onWorkflowUnassign: (workflowId: string) => void;
+  onClearChat: () => void;
   onResizeEnd?: (size: TileSize) => void;
 };
 
@@ -56,10 +57,11 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
     onAvatarImageChange,
     onWorkflowAssign,
     onWorkflowUnassign,
+    onClearChat,
     onResizeEnd,
   } = data;
 
-  const isSelected = selected;
+  const isRemote = tile.isRemote === true;
   const statusGlow =
     tile.status === "running"
       ? "shadow-emerald-500/30 ring-1 ring-emerald-500/20"
@@ -72,8 +74,8 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
   return (
     <div
       className={`glass-panel-modern h-full w-full rounded-3xl transition-all duration-300 ease-out hover:-translate-y-1 hover:scale-[1.01] ${
-        isSelected ? "shadow-xl shadow-emerald-400/20 ring-2 ring-emerald-400" : `shadow-lg ${statusGlow}`
-      }`}
+        isRemote ? "border-2 border-dashed border-teal-400/50 " : ""
+      }${selected ? "shadow-xl shadow-emerald-400/20 ring-2 ring-emerald-400" : `shadow-lg ${statusGlow}`}`}
     >
       <Handle
         type="source"
@@ -103,6 +105,7 @@ export const AgentTileNode = ({ data, selected }: NodeProps<AgentTileNodeType>) 
         onAvatarImageChange={onAvatarImageChange}
         onWorkflowAssign={onWorkflowAssign}
         onWorkflowUnassign={onWorkflowUnassign}
+        onClearChat={onClearChat}
         onResize={onResize}
         onResizeEnd={onResizeEnd}
       />

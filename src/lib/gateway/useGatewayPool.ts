@@ -25,7 +25,7 @@ export type GatewayPoolState = {
 const tileGatewayUrl = (tile: TileMeta): string | null => {
   const port = tile.clawMeta?.gatewayPort;
   if (!port || port <= 0) return null;
-  return `ws://127.0.0.1:${port}`;
+  return `ws://localhost:${port}`;
 };
 
 /**

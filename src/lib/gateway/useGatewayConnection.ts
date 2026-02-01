@@ -8,7 +8,7 @@ import {
 } from "./GatewayClient";
 import { env } from "@/lib/env";
 
-const DEFAULT_GATEWAY_URL = env.NEXT_PUBLIC_GATEWAY_URL ?? "ws://127.0.0.1:18789";
+const DEFAULT_GATEWAY_URL = env.NEXT_PUBLIC_GATEWAY_URL ?? "ws://localhost:18789";
 const formatGatewayError = (error: unknown) => {
   if (error instanceof GatewayResponseError) {
     return `Gateway error (${error.code}): ${error.message}`;

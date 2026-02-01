@@ -48,3 +48,7 @@ test-results
 
 # agent state
 /.agent
+
+# squad secrets (use squad-roster.json.example as template)
+scripts/squad-roster.json
+scripts/squad-tokens.env

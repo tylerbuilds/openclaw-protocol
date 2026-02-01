@@ -1,4 +1,6 @@
 import type { GatewayStatus } from "@/lib/gateway/GatewayClient";
+import { ViewModeToggle } from "@/features/layout/components/ViewModeToggle";
+import type { ViewMode } from "@/features/layout/state/viewMode";
 
 type HeaderBarProps = {
   projects: Array<{ id: string; name: string; tileCount?: number }>;
@@ -10,6 +12,8 @@ type HeaderBarProps = {
   hasTaskBoard?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
+  viewMode?: ViewMode;
+  onViewModeChange?: (mode: ViewMode) => void;
   onProjectChange: (projectId: string) => void;
   onCreateProject: () => void;
   onOpenProject: () => void;
@@ -24,6 +28,16 @@ type HeaderBarProps = {
   onReconnect?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
+  // Legacy panel toggles (kept for backward compat, hidden when viewMode is set)
+  showActivityFeed?: boolean;
+  showDocuments?: boolean;
+  showChat?: boolean;
+  onToggleActivityFeed?: () => void;
+  onToggleDocuments?: () => void;
+  onToggleChat?: () => void;
+  notificationCount?: number;
+  onToggleNotifications?: () => void;
+  showNotifications?: boolean;
 };
 
 const statusDotStyles: Record<GatewayStatus, string> = {
@@ -50,6 +64,8 @@ export const HeaderBar = ({
   hasTaskBoard,
   canUndo,
   canRedo,
+  viewMode,
+  onViewModeChange,
   onProjectChange,
   onCreateProject,
   onOpenProject,
@@ -64,10 +80,21 @@ export const HeaderBar = ({
   onReconnect,
   onUndo,
   onRedo,
+  showActivityFeed,
+  showDocuments,
+  showChat,
+  onToggleActivityFeed,
+  onToggleDocuments,
+  onToggleChat,
+  notificationCount,
+  onToggleNotifications,
+  showNotifications,
 }: HeaderBarProps) => {
   const hasProjects = projects.length > 0;
+  const hasMissionControl = viewMode !== undefined && onViewModeChange !== undefined;
+
   return (
-    <div className="glass-panel-modern fixed top-0 left-0 z-50 w-full rounded-none border-b border-white/20 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-xl">
+    <div className="glass-panel-modern w-full border-b border-white/20 bg-white/80 px-6 py-3 shadow-sm backdrop-blur-xl">
       <div className="mx-auto grid max-w-[1920px] grid-cols-[auto_1fr_auto] items-center gap-6">
         <div className="flex items-center gap-3">
           <button
@@ -108,6 +135,11 @@ export const HeaderBar = ({
         </div>
 
         <div className="flex items-center justify-center gap-2">
+          {/* View mode toggle (Mission Control mode) */}
+          {hasMissionControl ? (
+            <ViewModeToggle value={viewMode} onChange={onViewModeChange} />
+          ) : null}
+
           {onUndo ? (
             <button
               className="rounded-full border border-slate-200 bg-white/70 px-2.5 py-1 text-[10px] font-semibold uppercase text-slate-600 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
@@ -163,6 +195,71 @@ export const HeaderBar = ({
         </div>
 
         <div className="flex items-center justify-end gap-3">
+          {/* Legacy panel toggle buttons (only shown when not in mission control mode) */}
+          {!hasMissionControl && onToggleActivityFeed ? (
+            <button
+              className={`rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase transition ${
+                showActivityFeed
+                  ? "border-violet-300 bg-violet-100 text-violet-700"
+                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
+              }`}
+              type="button"
+              onClick={onToggleActivityFeed}
+              title="Activity Feed"
+            >
+              Activity
+            </button>
+          ) : null}
+          {!hasMissionControl && onToggleDocuments ? (
+            <button
+              className={`rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase transition ${
+                showDocuments
+                  ? "border-violet-300 bg-violet-100 text-violet-700"
+                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
+              }`}
+              type="button"
+              onClick={onToggleDocuments}
+              title="Documents"
+            >
+              Docs
+            </button>
+          ) : null}
+          {!hasMissionControl && onToggleChat ? (
+            <button
+              className={`rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase transition ${
+                showChat
+                  ? "border-sky-300 bg-sky-100 text-sky-700"
+                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
+              }`}
+              type="button"
+              onClick={onToggleChat}
+              title="Chat"
+            >
+              Chat
+            </button>
+          ) : null}
+          {!hasMissionControl && onToggleNotifications ? (
+            <button
+              className={`relative rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition ${
+                showNotifications
+                  ? "border-violet-300 bg-violet-100 text-violet-700"
+                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
+              }`}
+              type="button"
+              onClick={onToggleNotifications}
+              title="Notifications"
+            >
+              <span aria-hidden="true">&#128276;</span>
+              {(notificationCount ?? 0) > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">
+                  {(notificationCount ?? 0) > 9 ? "9+" : notificationCount}
+                </span>
+              )}
+            </button>
+          ) : null}
+          {(!hasMissionControl && (onToggleActivityFeed || onToggleDocuments || onToggleNotifications)) ? (
+            <div className="mx-1 h-6 w-px bg-slate-200" />
+          ) : null}
           <button
             className="btn-primary"
             type="button"
@@ -191,9 +288,7 @@ export const HeaderBar = ({
                   type="button"
                   onClick={(event) => {
                     onCreateTaskBoard();
-                    const details = event.currentTarget.closest(
-                      "details"
-                    ) as HTMLDetailsElement | null;
+                    const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
                     if (details) details.open = false;
                   }}
                   disabled={!activeProjectId}
@@ -207,9 +302,7 @@ export const HeaderBar = ({
                   type="button"
                   onClick={(event) => {
                     onCreateSubProject();
-                    const details = event.currentTarget.closest(
-                      "details"
-                    ) as HTMLDetailsElement | null;
+                    const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
                     if (details) details.open = false;
                   }}
                   disabled={!activeProjectId}
@@ -223,9 +316,7 @@ export const HeaderBar = ({
                   type="button"
                   onClick={(event) => {
                     onCreatePod();
-                    const details = event.currentTarget.closest(
-                      "details"
-                    ) as HTMLDetailsElement | null;
+                    const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
                     if (details) details.open = false;
                   }}
                   disabled={!activeProjectId}
@@ -254,9 +345,7 @@ export const HeaderBar = ({
                 type="button"
                 onClick={(event) => {
                   onOpenProject();
-                  const details = event.currentTarget.closest(
-                    "details"
-                  ) as HTMLDetailsElement | null;
+                  const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
                   if (details) details.open = false;
                 }}
               >
@@ -267,9 +356,7 @@ export const HeaderBar = ({
                 type="button"
                 onClick={(event) => {
                   onDeleteProject();
-                  const details = event.currentTarget.closest(
-                    "details"
-                  ) as HTMLDetailsElement | null;
+                  const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
                   if (details) details.open = false;
                 }}
                 disabled={!activeProjectId}
@@ -282,9 +369,7 @@ export const HeaderBar = ({
                   type="button"
                   onClick={(event) => {
                     onCreateDiscordChannel();
-                    const details = event.currentTarget.closest(
-                      "details"
-                    ) as HTMLDetailsElement | null;
+                    const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
                     if (details) details.open = false;
                   }}
                 >

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Space_Grotesk } from "next/font/google";
+import { ConvexClientProvider } from "@/lib/convex/ConvexClientProvider";
 import "./globals.css";
 
 const display = Space_Grotesk({
@@ -15,8 +16,8 @@ const mono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Clawdbot Agent Canvas",
-  description: "Standalone operator canvas for the Clawdbot gateway.",
+  title: "OpenClaw Studio — Mission Control",
+  description: "Multi-agent coordination canvas for OpenClaw.",
 };
 
 export default function RootLayout({
@@ -27,7 +28,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`${display.variable} ${mono.variable} antialiased`}>
-        {children}
+        <ConvexClientProvider>{children}</ConvexClientProvider>
       </body>
     </html>
   );

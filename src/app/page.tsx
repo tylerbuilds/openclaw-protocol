@@ -17,7 +17,7 @@ import {
   getActiveProject,
   useAgentCanvasStore,
 } from "@/features/canvas/state/store";
-import type { BoardTask, SubProject, Pod } from "@/lib/projects/types";
+import type { BoardTask, TaskComment, SubProject, Pod } from "@/lib/projects/types";
 import { POD_COLORS } from "@/features/canvas/components/PodNode";
 import {
   checkScrumHealth,
@@ -37,6 +37,13 @@ import {
 import { createRandomAgentName, normalizeAgentName } from "@/lib/names/agentNames";
 import type { AgentTile, ProjectRuntime } from "@/features/canvas/state/store";
 import { logger } from "@/lib/logger";
+import { useMutation } from "convex/react";
+import { api } from "@/lib/convex/client";
+import { extractMentions } from "@/lib/mentions/parseMentions";
+import { ActivityFeed } from "@/features/activity/ActivityFeed";
+import { DocumentPanel } from "@/features/documents/DocumentPanel";
+import { NotificationDropdown } from "@/features/notifications/NotificationDropdown";
+import { ChatPanel } from "@/features/chat/ChatPanel";
 // (CANVAS_BASE_ZOOM import removed)
 
 type ChatEventPayload = {
@@ -167,7 +174,7 @@ const mergeHistoryWithPending = (historyLines: string[], currentLines: string[])
   return merged;
 };
 
-const buildProjectMessage = (project: ProjectRuntime | null, message: string) => {
+const buildProjectMessage = (project: ProjectRuntime | null, tileId: string, message: string, protocolPrompt?: string) => {
   const trimmed = message.trim();
   if (!project || !project.repoPath.trim()) {
     return trimmed;
@@ -175,7 +182,30 @@ const buildProjectMessage = (project: ProjectRuntime | null, message: string) =>
   if (trimmed.startsWith("/")) {
     return trimmed;
   }
-  return `Workspace path: ${project.repoPath}. Operate within this repository. You may also read/write your agent workspace files (IDENTITY.md, USER.md, HEARTBEAT.md, TOOLS.md, MEMORY.md). Use MEMORY.md or memory/*.md directly for durable memory; do not rely on memory_search.\n\n${trimmed}`;
+
+  // Layer 1: Mission Control protocol (mandatory harness — cannot be overridden)
+  let context = protocolPrompt
+    ? `${protocolPrompt}\n\n`
+    : "";
+
+  // Layer 2: Workspace context
+  context += `Workspace path: ${project.repoPath}. Operate within this repository. You may also read/write your agent workspace files (IDENTITY.md, USER.md, HEARTBEAT.md, TOOLS.md, MEMORY.md). Use MEMORY.md or memory/*.md directly for durable memory; do not rely on memory_search.`;
+
+  // Layer 3: Assigned tasks
+  const assignedTasks = project.taskBoard?.tasks.filter(
+    (t) => t.assignedTileIds.includes(tileId) && t.status !== "done" && t.status !== "cancelled"
+  ) ?? [];
+
+  if (assignedTasks.length > 0) {
+    context += "\n\nYour assigned tasks:";
+    for (const task of assignedTasks) {
+      const desc = task.description ? ` — ${task.description}` : "";
+      context += `\n- [${task.status}] [${task.priority}] ${task.title}${desc}`;
+    }
+    context += "\n\nWhen you finish a task, include the marker TASK_DONE[task title] in your response (e.g. TASK_DONE[fix login bug]). You may mark multiple tasks done. This will submit your task for review — a reviewer must approve before it is marked done.";
+  }
+
+  return `${context}\n\n${trimmed}`;
 };
 
 const findTileBySessionKey = (
@@ -229,6 +259,7 @@ const AgentCanvasPage = () => {
   const [openProjectWarnings, setOpenProjectWarnings] = useState<string[]>([]);
   const historyInFlightRef = useRef<Set<string>>(new Set());
   const historyPollsRef = useRef<Map<string, number>>(new Map());
+  const telegramChatIdCacheRef = useRef<Map<string, string>>(new Map());
   const stateRef = useRef(state);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
@@ -242,6 +273,15 @@ const AgentCanvasPage = () => {
   const [scrumConnected, setScrumConnected] = useState<boolean | undefined>(undefined);
   const [showSubProjectForm, setShowSubProjectForm] = useState(false);
   const [subProjectName, setSubProjectName] = useState("");
+  const [showActivityFeed, setShowActivityFeed] = useState(false);
+  const [showDocuments, setShowDocuments] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showChat, setShowChat] = useState(false);
+  const [protocolPrompt, setProtocolPrompt] = useState<string>("");
+  const sendConvexMessage = useMutation(api.messages.send);
+  const createConvexTask = useMutation(api.tasks.create);
+  const transitionConvexTask = useMutation(api.tasks.transition);
+  const reviewConvexTask = useMutation(api.tasks.review);
   // flowInstance removed (zoom controls live in the bottom-right ReactFlow Controls).
 
   const tiles = useMemo(() => project?.tiles ?? [], [project?.tiles]);
@@ -683,9 +723,22 @@ const AgentCanvasPage = () => {
             patch: { sessionSettingsSynced: true },
           });
         }
+        // Auto-move assigned "todo" tasks to "in_progress" when messaging an agent
+        const todoTasks = project.taskBoard?.tasks.filter(
+          (t) => t.assignedTileIds.includes(tileId) && t.status === "todo"
+        ) ?? [];
+        for (const task of todoTasks) {
+          dispatch({
+            type: "updateTask",
+            projectId: project.id,
+            taskId: task.id,
+            patch: { status: "in_progress", startedAt: Date.now() },
+          });
+        }
+
         await tileClient.call("chat.send", {
           sessionKey,
-          message: buildProjectMessage(project, trimmed),
+          message: buildProjectMessage(project, tileId, trimmed, protocolPrompt),
           deliver: false,
           idempotencyKey: runId,
         });
@@ -889,6 +942,132 @@ const AgentCanvasPage = () => {
         tileId: match.tileId,
         patch: { streamText: null, thinkingTrace: null },
       });
+
+      // Auto-move tasks to "done" when agent signals TASK_DONE[title]
+      if (typeof nextText === "string" && nextText.includes("TASK_DONE[")) {
+        const doneRe = /TASK_DONE\[([^\]]+)\]/gi;
+        let doneMatch;
+        while ((doneMatch = doneRe.exec(nextText)) !== null) {
+          const doneTitle = doneMatch[1].trim().toLowerCase();
+          const matchedProj = projects.find((p) => p.id === match.projectId);
+          const board = matchedProj?.taskBoard;
+          if (board) {
+            const doneTask = board.tasks.find(
+              (t) =>
+                t.assignedTileIds.includes(match.tileId) &&
+                t.status !== "done" &&
+                t.status !== "cancelled" &&
+                t.title.trim().toLowerCase().includes(doneTitle)
+            );
+            if (doneTask) {
+              dispatch({
+                type: "updateTask",
+                projectId: match.projectId,
+                taskId: doneTask.id,
+                patch: { status: "done", completedAt: Date.now() },
+              });
+            }
+          }
+        }
+      }
+
+      // Detect whether this is a question for comment/notification logic
+      const QUESTION_WORDS_RE = /^(should|can|could|would|how|what|where|when|why|which|do|does|is|are|shall)\b/i;
+      const trimmedEnd = typeof nextText === "string" ? nextText.trimEnd() : "";
+      const isQuestion = trimmedEnd.length > 0 && (trimmedEnd.endsWith("?") || QUESTION_WORDS_RE.test(trimmedEnd));
+
+      // Auto-clear unread agent comments when agent sends a non-question response
+      // (indicates the user's reply was processed, so the question badge can clear)
+      if (typeof nextText === "string" && !isQuestion) {
+        const matchedProj = projects.find((p) => p.id === match.projectId);
+        const board = matchedProj?.taskBoard;
+        if (board) {
+          for (const task of board.tasks) {
+            if (!task.assignedTileIds.includes(match.tileId)) continue;
+            const hasUnread = task.comments?.some(
+              (c) => c.authorTileId === match.tileId && !c.read
+            );
+            if (hasUnread) {
+              dispatch({
+                type: "updateTask",
+                projectId: match.projectId,
+                taskId: task.id,
+                patch: {
+                  comments: task.comments!.map((c) =>
+                    c.authorTileId === match.tileId && !c.read ? { ...c, read: true } : c
+                  ),
+                },
+              });
+            }
+          }
+        }
+      }
+
+      // Auto-create comment on assigned tasks when agent asks a question
+      if (typeof nextText === "string" && nextText.length > 0 && isQuestion) {
+        const matchedProj = projects.find((p) => p.id === match.projectId);
+        const board = matchedProj?.taskBoard;
+        if (board) {
+          const agentTile = matchedProj?.tiles.find((t) => t.id === match.tileId);
+          const targetTask =
+            board.tasks.find(
+              (t) => t.assignedTileIds.includes(match.tileId) && t.status === "in_progress"
+            ) ??
+            board.tasks.find((t) => t.assignedTileIds.includes(match.tileId));
+          if (targetTask) {
+            const commentText = trimmedEnd.length > 200 ? trimmedEnd.slice(0, 197) + "..." : trimmedEnd;
+            const comment: TaskComment = {
+              id: crypto.randomUUID(),
+              authorTileId: match.tileId,
+              authorName: agentTile?.name ?? "Agent",
+              text: commentText,
+              createdAt: Date.now(),
+              read: false,
+            };
+            const existing = targetTask.comments ?? [];
+            dispatch({
+              type: "updateTask",
+              projectId: match.projectId,
+              taskId: targetTask.id,
+              patch: { comments: [...existing, comment] },
+            });
+
+            // Send Telegram notification via the agent's own gateway (fire-and-forget)
+            if (agentTile) {
+              const tileClient = getClientForTile(agentTile, client);
+              const cacheKey = agentTile.clawMeta?.gatewayPort
+                ? String(agentTile.clawMeta.gatewayPort)
+                : "default";
+              void (async () => {
+                try {
+                  let chatId = telegramChatIdCacheRef.current.get(cacheKey);
+                  if (chatId === undefined) {
+                    const cfg = await tileClient.call<{
+                      config?: { channels?: { telegram?: { allowFrom?: (string | number)[] } } };
+                    }>("config.get", {});
+                    const allowFrom = cfg?.config?.channels?.telegram?.allowFrom;
+                    if (Array.isArray(allowFrom) && allowFrom.length > 0) {
+                      chatId = String(allowFrom[0]);
+                      telegramChatIdCacheRef.current.set(cacheKey, chatId);
+                    }
+                  }
+                  if (chatId) {
+                    const agentName = agentTile.name ?? "Agent";
+                    const taskTitle = targetTask.title;
+                    await tileClient.call("send", {
+                      channel: "telegram",
+                      to: chatId,
+                      text: `\u{1F4AC} ${agentName} asks about "${taskTitle}":\n\n${commentText}`,
+                    });
+                  }
+                } catch {
+                  // Telegram notification is best-effort
+                }
+              })();
+            }
+          }
+        }
+      }
       return;
     }
 
@@ -922,7 +1101,7 @@ const AgentCanvasPage = () => {
         patch: { streamText: null, thinkingTrace: null },
       });
     }
-  }, [dispatch]);
+  }, [client, dispatch, getClientForTile]);
 
   const handleGatewayAgentEvent = useCallback((event: EventFrame) => {
     if (event.event !== "agent") return;
@@ -1005,10 +1184,15 @@ const AgentCanvasPage = () => {
 
   const handleProjectDelete = useCallback(async () => {
     if (!project) return;
+    const expected = `DELETE ${project.name}`;
     const confirmation = window.prompt(
-      `Type DELETE ${project.name} to confirm workspace deletion.`
+      `Type "${expected}" to confirm workspace deletion.`
     );
-    if (confirmation !== `DELETE ${project.name}`) {
+    if (confirmation === null) return; // user pressed Cancel
+    if (confirmation.trim().toUpperCase() !== expected.toUpperCase()) {
+      window.alert(
+        `Deletion cancelled — confirmation text didn't match.\n\nExpected: ${expected}\nYou typed: ${confirmation}`
+      );
       return;
     }
     const result = await deleteProject(project.id);
@@ -1347,6 +1531,17 @@ const AgentCanvasPage = () => {
     return () => { cancelled = true; clearInterval(interval); };
   }, []);
 
+  // --- Mission Control protocol loading ---
+  useEffect(() => {
+    if (!project?.id) { setProtocolPrompt(""); return; }
+    let cancelled = false;
+    fetch(`/api/projects/${project.id}/protocol`)
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((text) => { if (!cancelled) setProtocolPrompt(text); })
+      .catch(() => { if (!cancelled) setProtocolPrompt(""); });
+    return () => { cancelled = true; };
+  }, [project?.id]);
+
   // --- Task Board handlers ---
   const handleCreateTaskBoard = useCallback(() => {
     if (!project) return;
@@ -1395,11 +1590,11 @@ const AgentCanvasPage = () => {
     if (!project) return;
     dispatch({ type: "updateTask", projectId: project.id, taskId, patch });
 
+    const task = project.taskBoard?.tasks.find((t) => t.id === taskId);
+    if (!task) return;
+
     // Best-effort SCRUM sync for status changes
     if (patch.status && scrumConnected) {
-      const task = project.taskBoard?.tasks.find((t) => t.id === taskId);
-      if (!task) return;
-
       void (async () => {
         try {
           if (task.scrumTaskId) {
@@ -1428,15 +1623,120 @@ const AgentCanvasPage = () => {
             }
           }
         } catch {
-          // SCRUM sync is best-effort — failures don't block canvas
+          // SCRUM sync is best-effort
         }
       })();
     }
-  }, [dispatch, project, scrumConnected]);
+
+    // Best-effort Convex sync for status changes
+    if (patch.status && task.convexTaskId) {
+      void (async () => {
+        try {
+          // If approved from review, use the review mutation
+          if (task.status === "review" && patch.status === "done") {
+            await reviewConvexTask({
+              id: task.convexTaskId as never,
+              approved: true,
+              reviewerId: "user",
+            });
+          } else if (task.status === "review" && patch.status === "in_progress") {
+            await reviewConvexTask({
+              id: task.convexTaskId as never,
+              approved: false,
+              reviewerId: "user",
+              note: (patch as { reviewNote?: string }).reviewNote,
+            });
+          } else {
+            await transitionConvexTask({
+              id: task.convexTaskId as never,
+              status: patch.status!,
+            });
+          }
+        } catch {
+          // Convex sync is best-effort
+        }
+      })();
+    }
+
+    // If task has no convexTaskId yet and status is moving past backlog, create in Convex
+    if (patch.status && !task.convexTaskId && patch.status !== "backlog") {
+      void (async () => {
+        try {
+          const assignedAgentIds = task.assignedTileIds
+            .map((tid) => project.tiles.find((t) => t.id === tid)?.agentId)
+            .filter((id): id is string => Boolean(id));
+          const convexId = await createConvexTask({
+            projectId: project.id,
+            title: task.title,
+            description: task.description,
+            status: patch.status!,
+            priority: task.priority,
+            assignedAgentIds,
+            labels: task.labels,
+            createdBy: "user",
+          });
+          dispatch({
+            type: "updateTask",
+            projectId: project.id,
+            taskId,
+            patch: { convexTaskId: convexId },
+          });
+        } catch {
+          // Convex create is best-effort
+        }
+      })();
+    }
+  }, [dispatch, project, scrumConnected, createConvexTask, transitionConvexTask, reviewConvexTask]);
 
   const handleRemoveTask = useCallback((taskId: string) => {
     if (!project) return;
     dispatch({ type: "removeTask", projectId: project.id, taskId });
+  }, [dispatch, project]);
+
+  const handleAddComment = useCallback((taskId: string, text: string) => {
+    if (!project) return;
+    const comment: TaskComment = {
+      id: crypto.randomUUID(),
+      authorTileId: null,
+      authorName: "You",
+      text,
+      createdAt: Date.now(),
+      read: true,
+    };
+    const task = project.taskBoard?.tasks.find((t) => t.id === taskId);
+    const existing = task?.comments ?? [];
+    dispatch({
+      type: "updateTask",
+      projectId: project.id,
+      taskId,
+      patch: { comments: [...existing, comment] },
+    });
+
+    // Dual-write to Convex: send as a message so @mentions auto-create notifications
+    const mentions = extractMentions(text);
+    if (mentions.length > 0) {
+      sendConvexMessage({
+        projectId: project.id,
+        taskId,
+        fromAgentId: "user",
+        fromAgentName: "You",
+        authorType: "user",
+        content: text,
+      }).catch((err) => logger.warn("Convex comment sync failed:", err));
+    }
+  }, [dispatch, project, sendConvexMessage]);
+
+  const handleMarkCommentsRead = useCallback((taskId: string) => {
+    if (!project) return;
+    const task = project.taskBoard?.tasks.find((t) => t.id === taskId);
+    const existing = task?.comments ?? [];
+    if (existing.every((c) => c.read)) return;
+    dispatch({
+      type: "updateTask",
+      projectId: project.id,
+      taskId,
+      patch: { comments: existing.map((c) => (c.read ? c : { ...c, read: true })) },
+    });
   }, [dispatch, project]);
 
   // --- Sub-Project handlers ---
@@ -1544,6 +1844,16 @@ const AgentCanvasPage = () => {
     dispatch({ type: "addTileToPod", projectId: project.id, tileId, podId });
   }, [dispatch, project]);
 
+  const handleClearChat = useCallback((tileId: string) => {
+    if (!project) return;
+    dispatch({
+      type: "updateTile",
+      projectId: project.id,
+      tileId,
+      patch: { outputLines: [], streamText: null, thinkingTrace: null, lastResult: null },
+    });
+  }, [dispatch, project]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden">
       <CanvasFlow
@@ -1564,6 +1874,8 @@ const AgentCanvasPage = () => {
         onUpdateTask={handleUpdateTask}
         onRemoveTask={handleRemoveTask}
         onDeleteBoard={handleDeleteTaskBoard}
+        onAddComment={handleAddComment}
+        onMarkCommentsRead={handleMarkCommentsRead}
         onSubProjectMove={handleSubProjectMove}
         onSubProjectNameChange={handleSubProjectNameChange}
         onDeleteSubProject={handleDeleteSubProject}
@@ -1640,6 +1952,7 @@ const AgentCanvasPage = () => {
         onAvatarImageChange={handleAvatarImageChange}
         onWorkflowAssign={handleWorkflowAssign}
         onWorkflowUnassign={handleWorkflowUnassign}
+        onClearChat={handleClearChat}
         onUpdateTransform={(patch) => dispatch({ type: "setCanvas", patch })}
       />
 
@@ -1687,6 +2000,14 @@ const AgentCanvasPage = () => {
             onUndo={() => dispatch({ type: "undo" })}
             onRedo={() => dispatch({ type: "redo" })}
             onCreatePod={handleCreatePod}
+            showActivityFeed={showActivityFeed}
+            showDocuments={showDocuments}
+            showChat={showChat}
+            onToggleActivityFeed={() => setShowActivityFeed((prev) => !prev)}
+            onToggleDocuments={() => setShowDocuments((prev) => !prev)}
+            onToggleChat={() => setShowChat((prev) => !prev)}
+            onToggleNotifications={() => setShowNotifications((prev) => !prev)}
+            showNotifications={showNotifications}
           />
         </div>
 
@@ -1927,6 +2248,37 @@ const AgentCanvasPage = () => {
           </div>
         )}
       </div>
+
+      {/* Mission Control Panels */}
+      {showActivityFeed && project ? (
+        <ActivityFeed
+          projectId={project.id}
+          onClose={() => setShowActivityFeed(false)}
+        />
+      ) : null}
+
+      {showDocuments && project ? (
+        <DocumentPanel
+          projectId={project.id}
+          onClose={() => setShowDocuments(false)}
+        />
+      ) : null}
+
+      {showChat && project ? (
+        <ChatPanel
+          projectId={project.id}
+          onClose={() => setShowChat(false)}
+        />
+      ) : null}
+
+      {showNotifications && project ? (
+        <div className="fixed right-4 top-16 z-[60]">
+          <NotificationDropdown
+            projectId={project.id}
+            onClose={() => setShowNotifications(false)}
+          />
+        </div>
+      ) : null}
     </div>
   );
 };

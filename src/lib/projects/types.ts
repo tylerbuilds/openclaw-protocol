@@ -3,6 +3,15 @@
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "review" | "done" | "cancelled";
 export type TaskPriority = "critical" | "high" | "medium" | "low";
 
+export type TaskComment = {
+  id: string;
+  authorTileId: string | null; // null = user
+  authorName: string;
+  text: string;
+  createdAt: number;
+  read: boolean;
+};
+
 export type BoardTask = {
   id: string;
   title: string;
@@ -13,9 +22,13 @@ export type BoardTask = {
   labels: string[];
   storyPoints?: number;
   scrumTaskId?: string;
+  convexTaskId?: string;
+  comments?: TaskComment[];
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
+  reviewedBy?: string;
+  reviewNote?: string;
 };
 
 export type TaskBoard = {
@@ -62,7 +75,9 @@ export type AgentInstanceStats = {
 
 // ---------- Tile & Project ----------
 
-export type ProjectTileRole = "coding" | "research" | "marketing" | "overseer";
+export type AgentLevel = "intern" | "specialist" | "lead";
+
+export type ProjectTileRole = "coding" | "research" | "marketing" | "overseer" | "pm" | "analyst" | "content";
 
 export type ProjectTileSource = "studio" | "clawbuilder";
 
@@ -100,6 +115,9 @@ export type ProjectTile = {
   n8nWorkflowIds?: string[];
   instanceStats?: AgentInstanceStats | null;
   personaSlug?: string | null;
+  level?: AgentLevel | null;
+  isRemote?: boolean;
+  convexAgentId?: string | null;
 };
 
 export type Project = {
