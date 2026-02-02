@@ -8,7 +8,6 @@ type ViewModeToggleProps = {
 const modes: { value: ViewMode; label: string; icon: string }[] = [
   { value: "grid", label: "Grid", icon: "⊞" },
   { value: "board", label: "Board", icon: "☰" },
-  { value: "canvas", label: "Canvas", icon: "◎" },
 ];
 
 export const ViewModeToggle = ({ value, onChange }: ViewModeToggleProps) => {

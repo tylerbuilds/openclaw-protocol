@@ -29,7 +29,7 @@ import { buildSessionKey } from "@/lib/projects/sessionKey";
 export const runtime = "nodejs";
 
 const ROLE_VALUES: ProjectTileRole[] = ["coding", "research", "marketing", "overseer"];
-const SOURCE_VALUES: ProjectTileSource[] = ["studio", "clawbuilder"];
+const SOURCE_VALUES: ProjectTileSource[] = ["studio", "clawbuilder", "external"];
 
 const copyAuthProfiles = (agentId: string): string[] => {
   const warnings: string[] = [];
@@ -75,7 +75,7 @@ export async function POST(
       typeof body?.stateDir === "string" ? body.stateDir.trim() || null : null;
     const stateDir = rawStateDir ? path.resolve(rawStateDir) : null;
     const clawdBotPrefix = path.resolve(os.homedir(), ".clawdbot-");
-    if (stateDir && !stateDir.startsWith(clawdBotPrefix)) {
+    if (stateDir && source !== "external" && !stateDir.startsWith(clawdBotPrefix)) {
       return NextResponse.json(
         { error: "stateDir must be within ~/.clawdbot-*" },
         { status: 400 }
@@ -114,7 +114,7 @@ export async function POST(
     const offset = project.tiles.length * 36;
     const workspaceDir = resolveAgentWorkspaceDir(resolvedProjectId, agentId);
 
-    // Build clawMeta for clawbuilder-sourced agents
+    // Build clawMeta for clawbuilder-sourced and external agents
     let clawMeta: ProjectTileClawMeta | null = null;
     if (source === "clawbuilder" && stateDir) {
       const slug = path.basename(stateDir).replace(/^\.clawdbot-/, "");
@@ -130,6 +130,14 @@ export async function POST(
         hooksEnabled: typeof body?.hooksEnabled === "boolean" ? body.hooksEnabled : null,
         compactionMode: typeof body?.compactionMode === "string" ? body.compactionMode : null,
         maxConcurrent: typeof body?.maxConcurrent === "number" ? body.maxConcurrent : null,
+      };
+    } else if (source === "external" && typeof body?.gatewayPort === "number" && body.gatewayPort > 0) {
+      clawMeta = {
+        profileSlug: name.toLowerCase().replace(/\s+/g, "-"),
+        stateDir: stateDir ?? "",
+        gatewayPort: body.gatewayPort,
+        gatewayToken: typeof body?.gatewayToken === "string" ? body.gatewayToken : null,
+        serviceName: typeof body?.serviceName === "string" ? body.serviceName : null,
       };
     }
 

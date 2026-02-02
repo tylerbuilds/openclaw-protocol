@@ -3,7 +3,7 @@ import type { AgentTile } from "@/features/canvas/state/store";
 import type { Pod } from "@/lib/projects/types";
 import { AgentRosterItem } from "./AgentRosterItem";
 
-type SidebarTab = "agents" | "activity" | "docs" | "notifications";
+type SidebarTab = "agents" | "activity" | "docs" | "chat" | "notifications";
 
 type LeftSidebarProps = {
   tiles: AgentTile[];
@@ -15,6 +15,8 @@ type LeftSidebarProps = {
   renderActivity?: () => React.ReactNode;
   /** Render prop for Documents tab content */
   renderDocuments?: () => React.ReactNode;
+  /** Render prop for Chat tab content */
+  renderChat?: () => React.ReactNode;
   /** Render prop for Notifications tab content */
   renderNotifications?: () => React.ReactNode;
 };
@@ -23,6 +25,7 @@ const tabs: { id: SidebarTab; label: string; icon: string }[] = [
   { id: "agents", label: "Agents", icon: "👤" },
   { id: "activity", label: "Activity", icon: "⚡" },
   { id: "docs", label: "Docs", icon: "📄" },
+  { id: "chat", label: "Chat", icon: "💬" },
   { id: "notifications", label: "Notifs", icon: "🔔" },
 ];
 
@@ -34,6 +37,7 @@ export const LeftSidebar = ({
   onSelectTile,
   renderActivity,
   renderDocuments,
+  renderChat,
   renderNotifications,
 }: LeftSidebarProps) => {
   const [activeTab, setActiveTab] = useState<SidebarTab>("agents");
@@ -116,6 +120,11 @@ export const LeftSidebar = ({
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                     {pod.name}
                   </span>
+                  {(pod.tasks?.length ?? 0) > 0 ? (
+                    <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[8px] font-semibold text-indigo-600">
+                      {pod.tasks!.length}
+                    </span>
+                  ) : null}
                 </div>
                 {podTiles.map((tile) => (
                   <AgentRosterItem
@@ -173,6 +182,16 @@ export const LeftSidebar = ({
             {renderDocuments ? renderDocuments() : (
               <div className="px-3 py-6 text-center text-xs text-slate-400">
                 No documents available.
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {activeTab === "chat" ? (
+          <div className="flex h-full flex-col">
+            {renderChat ? renderChat() : (
+              <div className="px-3 py-6 text-center text-xs text-slate-400">
+                No chat available.
               </div>
             )}
           </div>

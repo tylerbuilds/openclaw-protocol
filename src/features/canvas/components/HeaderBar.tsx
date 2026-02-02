@@ -25,19 +25,10 @@ type HeaderBarProps = {
   onCreateTaskBoard?: () => void;
   onCreateSubProject?: () => void;
   onCreatePod?: () => void;
+  onEmailSettings?: () => void;
   onReconnect?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
-  // Legacy panel toggles (kept for backward compat, hidden when viewMode is set)
-  showActivityFeed?: boolean;
-  showDocuments?: boolean;
-  showChat?: boolean;
-  onToggleActivityFeed?: () => void;
-  onToggleDocuments?: () => void;
-  onToggleChat?: () => void;
-  notificationCount?: number;
-  onToggleNotifications?: () => void;
-  showNotifications?: boolean;
 };
 
 const statusDotStyles: Record<GatewayStatus, string> = {
@@ -77,18 +68,10 @@ export const HeaderBar = ({
   onCreateTaskBoard,
   onCreateSubProject,
   onCreatePod,
+  onEmailSettings,
   onReconnect,
   onUndo,
   onRedo,
-  showActivityFeed,
-  showDocuments,
-  showChat,
-  onToggleActivityFeed,
-  onToggleDocuments,
-  onToggleChat,
-  notificationCount,
-  onToggleNotifications,
-  showNotifications,
 }: HeaderBarProps) => {
   const hasProjects = projects.length > 0;
   const hasMissionControl = viewMode !== undefined && onViewModeChange !== undefined;
@@ -196,70 +179,6 @@ export const HeaderBar = ({
 
         <div className="flex items-center justify-end gap-3">
           {/* Legacy panel toggle buttons (only shown when not in mission control mode) */}
-          {!hasMissionControl && onToggleActivityFeed ? (
-            <button
-              className={`rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase transition ${
-                showActivityFeed
-                  ? "border-violet-300 bg-violet-100 text-violet-700"
-                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
-              }`}
-              type="button"
-              onClick={onToggleActivityFeed}
-              title="Activity Feed"
-            >
-              Activity
-            </button>
-          ) : null}
-          {!hasMissionControl && onToggleDocuments ? (
-            <button
-              className={`rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase transition ${
-                showDocuments
-                  ? "border-violet-300 bg-violet-100 text-violet-700"
-                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
-              }`}
-              type="button"
-              onClick={onToggleDocuments}
-              title="Documents"
-            >
-              Docs
-            </button>
-          ) : null}
-          {!hasMissionControl && onToggleChat ? (
-            <button
-              className={`rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase transition ${
-                showChat
-                  ? "border-sky-300 bg-sky-100 text-sky-700"
-                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
-              }`}
-              type="button"
-              onClick={onToggleChat}
-              title="Chat"
-            >
-              Chat
-            </button>
-          ) : null}
-          {!hasMissionControl && onToggleNotifications ? (
-            <button
-              className={`relative rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition ${
-                showNotifications
-                  ? "border-violet-300 bg-violet-100 text-violet-700"
-                  : "border-slate-200 bg-white/70 text-slate-500 hover:bg-white"
-              }`}
-              type="button"
-              onClick={onToggleNotifications}
-              title="Notifications"
-            >
-              <span aria-hidden="true">&#128276;</span>
-              {(notificationCount ?? 0) > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">
-                  {(notificationCount ?? 0) > 9 ? "9+" : notificationCount}
-                </span>
-              )}
-            </button>
-          ) : null}
-          {(!hasMissionControl && (onToggleActivityFeed || onToggleDocuments || onToggleNotifications)) ? (
-            <div className="mx-1 h-6 w-px bg-slate-200" />
-          ) : null}
           <button
             className="btn-primary"
             type="button"
@@ -276,9 +195,19 @@ export const HeaderBar = ({
           >
             Import Agent
           </button>
+          {onCreatePod ? (
+            <button
+              className="btn-secondary text-indigo-700 border-indigo-200 bg-indigo-50/50 hover:bg-indigo-50 hover:border-indigo-300"
+              type="button"
+              onClick={onCreatePod}
+              disabled={!activeProjectId}
+            >
+              New Pod
+            </button>
+          ) : null}
           <details className="relative">
             <summary className="btn-secondary h-10 gap-2 px-4 [&::-webkit-details-marker]:hidden">
-              Canvas
+              More
               <span className="text-xs font-semibold text-slate-400">v</span>
             </summary>
             <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-slate-200 bg-white/95 p-2 text-sm shadow-xl z-20">
@@ -308,20 +237,6 @@ export const HeaderBar = ({
                   disabled={!activeProjectId}
                 >
                   New Project
-                </button>
-              ) : null}
-              {onCreatePod ? (
-                <button
-                  className="flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  type="button"
-                  onClick={(event) => {
-                    onCreatePod();
-                    const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
-                    if (details) details.open = false;
-                  }}
-                  disabled={!activeProjectId}
-                >
-                  New Pod
                 </button>
               ) : null}
             </div>
@@ -374,6 +289,20 @@ export const HeaderBar = ({
                   }}
                 >
                   Create Discord Channel
+                </button>
+              ) : null}
+              {onEmailSettings ? (
+                <button
+                  className="mt-1 flex w-full items-center rounded-xl px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  type="button"
+                  disabled={!activeProjectId}
+                  onClick={(event) => {
+                    onEmailSettings();
+                    const details = event.currentTarget.closest("details") as HTMLDetailsElement | null;
+                    if (details) details.open = false;
+                  }}
+                >
+                  Email Settings
                 </button>
               ) : null}
             </div>

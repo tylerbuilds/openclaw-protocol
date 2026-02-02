@@ -19,6 +19,7 @@ import type {
   BoardTask,
   SubProject,
   Pod,
+  ProjectEmailConfig,
 } from "@/lib/projects/types";
 import { CANVAS_BASE_ZOOM } from "@/lib/canvasDefaults";
 import { MAX_TILE_HEIGHT, MIN_TILE_SIZE } from "@/lib/canvasTileDefaults";
@@ -101,6 +102,17 @@ type Action =
   | { type: "updatePod"; projectId: string; podId: string; patch: Partial<Pod> }
   | { type: "removePod"; projectId: string; podId: string }
   | { type: "addTileToPod"; projectId: string; tileId: string; podId: string }
+  | { type: "removeTileFromPod"; projectId: string; tileId: string }
+  // Pod-level tasks
+  | { type: "addPodTask"; projectId: string; podId: string; task: BoardTask }
+  | { type: "updatePodTask"; projectId: string; podId: string; taskId: string; patch: Partial<BoardTask> }
+  | { type: "removePodTask"; projectId: string; podId: string; taskId: string }
+  // Tile-level tasks
+  | { type: "addTileTask"; projectId: string; tileId: string; task: BoardTask }
+  | { type: "updateTileTask"; projectId: string; tileId: string; taskId: string; patch: Partial<BoardTask> }
+  | { type: "removeTileTask"; projectId: string; tileId: string; taskId: string }
+  // Email config
+  | { type: "setEmailConfig"; projectId: string; config: ProjectEmailConfig | null }
   // Undo / Redo
   | { type: "undo" }
   | { type: "redo" };
@@ -154,6 +166,7 @@ const createRuntimeTile = (tile: ProjectTile): AgentTile => ({
   n8nWorkflowIds: tile.n8nWorkflowIds ?? [],
   instanceStats: tile.instanceStats ?? null,
   personaSlug: tile.personaSlug ?? null,
+  tasks: tile.tasks ?? [],
   status: "idle",
   outputLines: [],
   lastResult: null,
@@ -184,7 +197,11 @@ const dehydrateStore = (state: CanvasState): ProjectsStore => ({
     updatedAt: project.updatedAt,
     taskBoard: project.taskBoard ?? null,
     subProjects: project.subProjects ?? [],
-    pods: project.pods ?? [],
+    emailConfig: project.emailConfig ?? null,
+    pods: (project.pods ?? []).map((pod) => ({
+      ...pod,
+      tasks: pod.tasks ?? [],
+    })),
     tiles: project.tiles.map((tile) => ({
       id: tile.id,
       name: tile.name,
@@ -205,6 +222,9 @@ const dehydrateStore = (state: CanvasState): ProjectsStore => ({
       n8nWorkflowIds: tile.n8nWorkflowIds ?? [],
       instanceStats: tile.instanceStats ?? null,
       personaSlug: tile.personaSlug ?? null,
+      level: tile.level ?? null,
+      sortOrder: tile.sortOrder ?? null,
+      tasks: tile.tasks ?? [],
     })),
   })),
 });
@@ -274,7 +294,11 @@ const reducer = (state: CanvasState, action: Action): CanvasState => {
           );
           return {
             ...project,
-            tiles: project.tiles.filter((tile) => tile.id !== action.tileId),
+            tiles: project.tiles
+              .filter((tile) => tile.id !== action.tileId)
+              .map((tile) =>
+                tile.parentId === action.tileId ? { ...tile, parentId: null } : tile
+              ),
             pods,
             updatedAt: Date.now(),
           };
@@ -495,6 +519,134 @@ const reducer = (state: CanvasState, action: Action): CanvasState => {
           });
           return { ...project, pods, updatedAt: Date.now() };
         })
+      );
+    case "removeTileFromPod":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) => {
+          if (project.id !== action.projectId) return project;
+          const pods = (project.pods ?? []).map((pod) =>
+            pod.tileIds.includes(action.tileId)
+              ? { ...pod, tileIds: pod.tileIds.filter((id) => id !== action.tileId) }
+              : pod
+          );
+          return { ...project, pods, updatedAt: Date.now() };
+        })
+      );
+    // Pod-level task actions
+    case "addPodTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                pods: (project.pods ?? []).map((pod) =>
+                  pod.id === action.podId
+                    ? { ...pod, tasks: [...(pod.tasks ?? []), action.task] }
+                    : pod
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "updatePodTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                pods: (project.pods ?? []).map((pod) =>
+                  pod.id === action.podId
+                    ? {
+                        ...pod,
+                        tasks: (pod.tasks ?? []).map((task) =>
+                          task.id === action.taskId ? { ...task, ...action.patch } : task
+                        ),
+                      }
+                    : pod
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "removePodTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                pods: (project.pods ?? []).map((pod) =>
+                  pod.id === action.podId
+                    ? { ...pod, tasks: (pod.tasks ?? []).filter((task) => task.id !== action.taskId) }
+                    : pod
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    // Tile-level task actions
+    case "addTileTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                tiles: project.tiles.map((tile) =>
+                  tile.id === action.tileId
+                    ? { ...tile, tasks: [...(tile.tasks ?? []), action.task] }
+                    : tile
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "updateTileTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                tiles: project.tiles.map((tile) =>
+                  tile.id === action.tileId
+                    ? {
+                        ...tile,
+                        tasks: (tile.tasks ?? []).map((task) =>
+                          task.id === action.taskId ? { ...task, ...action.patch } : task
+                        ),
+                      }
+                    : tile
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "removeTileTask":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? {
+                ...project,
+                tiles: project.tiles.map((tile) =>
+                  tile.id === action.tileId
+                    ? { ...tile, tasks: (tile.tasks ?? []).filter((task) => task.id !== action.taskId) }
+                    : tile
+                ),
+                updatedAt: Date.now(),
+              }
+            : project
+        )
+      );
+    case "setEmailConfig":
+      return updateProjectList(state, (projects) =>
+        projects.map((project) =>
+          project.id === action.projectId
+            ? { ...project, emailConfig: action.config, updatedAt: Date.now() }
+            : project
+        )
       );
     default:
       return state;

@@ -3,10 +3,10 @@ export type ViewMode = "grid" | "board" | "canvas";
 const KEY = "openclaw-view-mode";
 
 export const readViewMode = (): ViewMode => {
-  if (typeof window === "undefined") return "canvas";
+  if (typeof window === "undefined") return "grid";
   const stored = localStorage.getItem(KEY);
   if (stored === "grid" || stored === "board" || stored === "canvas") return stored;
-  return "canvas";
+  return "grid";
 };
 
 export const writeViewMode = (mode: ViewMode): void => {

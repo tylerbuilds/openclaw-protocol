@@ -17,7 +17,7 @@ import {
   getActiveProject,
   useAgentCanvasStore,
 } from "@/features/canvas/state/store";
-import type { BoardTask, TaskComment, SubProject, Pod } from "@/lib/projects/types";
+import type { BoardTask, TaskComment, SubProject, Pod, ProjectTileCreateResult, ProjectEmailConfig } from "@/lib/projects/types";
 import { POD_COLORS } from "@/features/canvas/components/PodNode";
 import {
   checkScrumHealth,
@@ -44,6 +44,16 @@ import { ActivityFeed } from "@/features/activity/ActivityFeed";
 import { DocumentPanel } from "@/features/documents/DocumentPanel";
 import { NotificationDropdown } from "@/features/notifications/NotificationDropdown";
 import { ChatPanel } from "@/features/chat/ChatPanel";
+import { MissionControlLayout } from "@/features/layout/components/MissionControlLayout";
+import { LeftSidebar } from "@/features/layout/components/LeftSidebar";
+import { GridView } from "@/features/views/components/GridView";
+import { BoardView } from "@/features/views/components/BoardView";
+import { CanvasViewWrapper } from "@/features/views/components/CanvasViewWrapper";
+import { AgentDetailPanel } from "@/features/agents/components/AgentDetailPanel";
+import { readViewMode, writeViewMode } from "@/features/layout/state/viewMode";
+import type { ViewMode } from "@/features/layout/state/viewMode";
+import type { BoardScope } from "@/features/views/components/BoardView";
+import { EmailSettingsPanel } from "@/features/email/components/EmailSettingsPanel";
 // (CANVAS_BASE_ZOOM import removed)
 
 type ChatEventPayload = {
@@ -270,13 +280,17 @@ const AgentCanvasPage = () => {
   const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgent[]>([]);
   const [agentPresets, setAgentPresets] = useState<AgentPreset[]>([]);
   const [importLoading, setImportLoading] = useState(false);
+  const [externalName, setExternalName] = useState("");
+  const [externalPort, setExternalPort] = useState("");
+  const [externalToken, setExternalToken] = useState("");
   const [scrumConnected, setScrumConnected] = useState<boolean | undefined>(undefined);
   const [showSubProjectForm, setShowSubProjectForm] = useState(false);
   const [subProjectName, setSubProjectName] = useState("");
-  const [showActivityFeed, setShowActivityFeed] = useState(false);
-  const [showDocuments, setShowDocuments] = useState(false);
-  const [showNotifications, setShowNotifications] = useState(false);
-  const [showChat, setShowChat] = useState(false);
+  // Legacy panel toggle state removed — Activity, Documents, Chat, and
+  // Notifications now live inside the LeftSidebar tabs.
+  const [viewMode, setViewMode] = useState<ViewMode>(() => readViewMode());
+  const [boardScope, setBoardScope] = useState<BoardScope>({ type: "project" });
+  const [showEmailSettings, setShowEmailSettings] = useState(false);
   const [protocolPrompt, setProtocolPrompt] = useState<string>("");
   const sendConvexMessage = useMutation(api.messages.send);
   const createConvexTask = useMutation(api.tasks.create);
@@ -542,6 +556,11 @@ const AgentCanvasPage = () => {
     }
     return staticModels;
   }, [gatewayModels, staticModels]);
+
+  const handleViewModeChange = useCallback((mode: ViewMode) => {
+    setViewMode(mode);
+    writeViewMode(mode);
+  }, []);
 
   const resolveModelsForTile = useCallback(
     (tile: { clawMeta?: { gatewayPort: number; gatewayToken?: string | null } | null }): GatewayModelChoice[] => {
@@ -1302,6 +1321,64 @@ const AgentCanvasPage = () => {
     [dispatch, project]
   );
 
+  const handleTileReorder = useCallback(
+    async (tileId: string, sortOrder: number) => {
+      if (!project) return;
+      const tile = project.tiles.find((t) => t.id === tileId);
+      const prevSortOrder = tile?.sortOrder ?? null;
+      dispatch({
+        type: "updateTile",
+        projectId: project.id,
+        tileId,
+        patch: { sortOrder },
+      });
+      try {
+        await updateProjectTile(project.id, tileId, { sortOrder });
+      } catch {
+        dispatch({
+          type: "updateTile",
+          projectId: project.id,
+          tileId,
+          patch: { sortOrder: prevSortOrder },
+        });
+      }
+    },
+    [dispatch, project]
+  );
+
+  const handleTileReparent = useCallback(
+    async (tileId: string, parentId: string | null, sortOrder: number) => {
+      if (!project) return;
+      const tile = project.tiles.find((t) => t.id === tileId);
+      const prevParentId = tile?.parentId ?? null;
+      const prevSortOrder = tile?.sortOrder ?? null;
+      dispatch({
+        type: "updateTile",
+        projectId: project.id,
+        tileId,
+        patch: { parentId, sortOrder },
+      });
+      try {
+        await updateProjectTile(project.id, tileId, { parentId, sortOrder });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to reparent.";
+        dispatch({
+          type: "updateTile",
+          projectId: project.id,
+          tileId,
+          patch: { parentId: prevParentId, sortOrder: prevSortOrder },
+        });
+        dispatch({
+          type: "appendOutput",
+          projectId: project.id,
+          tileId,
+          line: `Reparent failed: ${msg}`,
+        });
+      }
+    },
+    [dispatch, project]
+  );
+
   const handleLockToggle = useCallback(
     async (tileId: string, locked: boolean) => {
       if (!project) return;
@@ -1414,6 +1491,43 @@ const AgentCanvasPage = () => {
     },
     [dispatch, project]
   );
+
+  const handleImportExternal = useCallback(async () => {
+    if (!project) return;
+    const name = externalName.trim();
+    const port = parseInt(externalPort, 10);
+    if (!name) { window.alert("Agent name is required."); return; }
+    if (!port || port <= 0) { window.alert("A valid gateway port is required."); return; }
+    const moltyTile = project.tiles.find((t) => t.role === "overseer");
+    const parentTileId = moltyTile?.id ?? null;
+    try {
+      const res = await fetch(`/api/projects/${project.id}/tiles`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          role: "coding" as const,
+          parentId: parentTileId,
+          source: "external" as const,
+          gatewayPort: port,
+          gatewayToken: externalToken.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
+      }
+      const result = (await res.json()) as ProjectTileCreateResult;
+      dispatch({ type: "loadStore", store: result.store });
+      setExternalName("");
+      setExternalPort("");
+      setExternalToken("");
+      setShowImportDialog(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to add external agent.";
+      window.alert(msg);
+    }
+  }, [dispatch, externalName, externalPort, externalToken, project]);
 
   // Auto-import clawbuilder agents with SOUL.md that aren't already in the project
   const autoImportDoneRef = useRef(false);
@@ -1693,6 +1807,50 @@ const AgentCanvasPage = () => {
     dispatch({ type: "removeTask", projectId: project.id, taskId });
   }, [dispatch, project]);
 
+  // --- Scoped task handlers (for BoardView scope selector) ---
+  const handleScopedAddTask = useCallback((task: BoardTask) => {
+    if (!project) return;
+    if (boardScope.type === "project") {
+      dispatch({ type: "addTask", projectId: project.id, task });
+    } else if (boardScope.type === "pod") {
+      dispatch({ type: "addPodTask", projectId: project.id, podId: boardScope.podId, task });
+    } else if (boardScope.type === "agent") {
+      dispatch({ type: "addTileTask", projectId: project.id, tileId: boardScope.tileId, task });
+    }
+  }, [boardScope, dispatch, project]);
+
+  const handleScopedUpdateTask = useCallback((taskId: string, patch: Partial<BoardTask>) => {
+    if (!project) return;
+    if (boardScope.type === "project") {
+      dispatch({ type: "updateTask", projectId: project.id, taskId, patch });
+    } else if (boardScope.type === "pod") {
+      dispatch({ type: "updatePodTask", projectId: project.id, podId: boardScope.podId, taskId, patch });
+    } else if (boardScope.type === "agent") {
+      dispatch({ type: "updateTileTask", projectId: project.id, tileId: boardScope.tileId, taskId, patch });
+    }
+  }, [boardScope, dispatch, project]);
+
+  const handleScopedRemoveTask = useCallback((taskId: string) => {
+    if (!project) return;
+    if (boardScope.type === "project") {
+      dispatch({ type: "removeTask", projectId: project.id, taskId });
+    } else if (boardScope.type === "pod") {
+      dispatch({ type: "removePodTask", projectId: project.id, podId: boardScope.podId, taskId });
+    } else if (boardScope.type === "agent") {
+      dispatch({ type: "removeTileTask", projectId: project.id, tileId: boardScope.tileId, taskId });
+    }
+  }, [boardScope, dispatch, project]);
+
+  const handleBoardScopeChange = useCallback((scope: BoardScope) => {
+    setBoardScope(scope);
+  }, []);
+
+  const handleSaveEmailConfig = useCallback((config: ProjectEmailConfig) => {
+    if (!project) return;
+    dispatch({ type: "setEmailConfig", projectId: project.id, config });
+    setShowEmailSettings(false);
+  }, [dispatch, project]);
+
   const handleAddComment = useCallback((taskId: string, text: string) => {
     if (!project) return;
     const comment: TaskComment = {
@@ -1844,6 +2002,11 @@ const AgentCanvasPage = () => {
     dispatch({ type: "addTileToPod", projectId: project.id, tileId, podId });
   }, [dispatch, project]);
 
+  const handleRemoveTileFromPod = useCallback((tileId: string) => {
+    if (!project) return;
+    dispatch({ type: "removeTileFromPod", projectId: project.id, tileId });
+  }, [dispatch, project]);
+
   const handleClearChat = useCallback((tileId: string) => {
     if (!project) return;
     dispatch({
@@ -1854,432 +2017,587 @@ const AgentCanvasPage = () => {
     });
   }, [dispatch, project]);
 
-  return (
-    <div className="relative h-screen w-screen overflow-hidden">
-      <CanvasFlow
+  const selectedTile = state.selectedTileId
+    ? tiles.find((t) => t.id === state.selectedTileId) ?? null
+    : null;
+
+  const isCanvasMode = viewMode === "canvas";
+
+  // --- Build layout sections ---
+
+  const headerNode = (
+    <HeaderBar
+      projects={state.projects.map((entry) => ({ id: entry.id, name: entry.name, tileCount: entry.tiles.length }))}
+      activeProjectId={state.activeProjectId}
+      status={status}
+      reconnecting={reconnecting}
+      gatewayUrl={gatewayUrl}
+      scrumConnected={scrumConnected}
+      canUndo={canUndo}
+      canRedo={canRedo}
+      hasTaskBoard={Boolean(project?.taskBoard)}
+      viewMode={viewMode}
+      onViewModeChange={handleViewModeChange}
+      onCreateTaskBoard={handleCreateTaskBoard}
+      onCreateSubProject={() => {
+        setShowSubProjectForm((prev) => !prev);
+        setSubProjectName("");
+      }}
+      onProjectChange={(id) => {
+        dispatch({
+          type: "setActiveProject",
+          projectId: id.trim() ? id : null,
+        });
+        setBoardScope({ type: "project" });
+      }}
+      onCreateProject={() => {
+        setProjectWarnings([]);
+        setOpenProjectWarnings([]);
+        setShowOpenProjectForm(false);
+        setShowProjectForm((prev) => !prev);
+      }}
+      onOpenProject={() => {
+        setProjectWarnings([]);
+        setOpenProjectWarnings([]);
+        setShowProjectForm(false);
+        setShowOpenProjectForm((prev) => !prev);
+      }}
+      onDeleteProject={handleProjectDelete}
+      onNewAgent={handleNewAgent}
+      onImportAgent={handleImportAgent}
+      onCreateDiscordChannel={handleCreateDiscordChannel}
+      canCreateDiscordChannel={Boolean(project && project.tiles.length > 0)}
+      onReconnect={() => void gatewayConnect()}
+      onUndo={() => dispatch({ type: "undo" })}
+      onRedo={() => dispatch({ type: "redo" })}
+      onCreatePod={handleCreatePod}
+      onEmailSettings={() => setShowEmailSettings(true)}
+    />
+  );
+
+  const sidebarNode = isCanvasMode ? null : (
+    <LeftSidebar
+      tiles={tiles}
+      pods={project?.pods ?? []}
+      selectedTileId={state.selectedTileId}
+      projectId={project?.id ?? null}
+      onSelectTile={(id) => dispatch({ type: "selectTile", tileId: id })}
+      renderActivity={project ? () => (
+        <ActivityFeed projectId={project.id} onClose={() => {}} />
+      ) : undefined}
+      renderDocuments={project ? () => (
+        <DocumentPanel projectId={project.id} onClose={() => {}} />
+      ) : undefined}
+      renderChat={project ? () => (
+        <ChatPanel projectId={project.id} onClose={() => {}} />
+      ) : undefined}
+      renderNotifications={project ? () => (
+        <NotificationDropdown projectId={project.id} onClose={() => {}} />
+      ) : undefined}
+    />
+  );
+
+  const canvasFlowNode = (
+    <CanvasFlow
+      tiles={tiles}
+      projectId={project?.id ?? null}
+      transform={state.canvas}
+      viewportRef={viewportRef}
+      selectedTileId={state.selectedTileId}
+      canSend
+      models={mergedModels}
+      resolveModelsForTile={resolveModelsForTile}
+      getStatusForTile={getStatusForTile}
+      taskBoard={project?.taskBoard ?? null}
+      subProjects={project?.subProjects ?? []}
+      onTaskBoardMove={handleTaskBoardMove}
+      onTeamNameChange={handleTeamNameChange}
+      onAddTask={handleAddTask}
+      onUpdateTask={handleUpdateTask}
+      onRemoveTask={handleRemoveTask}
+      onDeleteBoard={handleDeleteTaskBoard}
+      onAddComment={handleAddComment}
+      onMarkCommentsRead={handleMarkCommentsRead}
+      onSubProjectMove={handleSubProjectMove}
+      onSubProjectNameChange={handleSubProjectNameChange}
+      onDeleteSubProject={handleDeleteSubProject}
+      pods={project?.pods ?? []}
+      onPodMove={handlePodMove}
+      onPodNameChange={handlePodNameChange}
+      onPodColorChange={handlePodColorChange}
+      onDeletePod={handleDeletePod}
+      onPodAssignSubProject={handlePodAssignSubProject}
+      onAddTileToPod={handleAddTileToPod}
+      onAgentSwap={handleAgentSwap}
+      onSelectTile={(id) => dispatch({ type: "selectTile", tileId: id })}
+      onMoveTile={(id, position) =>
+        project
+          ? dispatch({
+              type: "updateTile",
+              projectId: project.id,
+              tileId: id,
+              patch: { position },
+            })
+          : null
+      }
+      onResizeTile={(id, size) =>
+        project
+          ? dispatch({
+              type: "updateTile",
+              projectId: project.id,
+              tileId: id,
+              patch: {
+                size: {
+                  height: Math.min(
+                    MAX_TILE_HEIGHT,
+                    Math.max(size.height, MIN_TILE_SIZE.height)
+                  ),
+                  width: Math.max(size.width, MIN_TILE_SIZE.width),
+                },
+              },
+            })
+          : null
+      }
+      onDeleteTile={handleTileDelete}
+      onRenameTile={(id, name) => {
+        if (!project) return Promise.resolve(false);
+        return renameTile(project.id, id, name).then((result) => {
+          if (!result) return false;
+          if ("error" in result) {
+            window.alert(result.error);
+            return false;
+          }
+          if (result.warnings.length > 0) {
+            window.alert(result.warnings.join("\n"));
+          }
+          return true;
+        });
+      }}
+      onDraftChange={(id, value) =>
+        project
+          ? dispatch({
+              type: "updateTile",
+              projectId: project.id,
+              tileId: id,
+              patch: { draft: value },
+            })
+          : null
+      }
+      onSend={handleSend}
+      onModelChange={handleModelChange}
+      onThinkingChange={handleThinkingChange}
+      onAvatarShuffle={handleAvatarShuffle}
+      onNameShuffle={handleNameShuffle}
+      onParentChange={handleParentChange}
+      onLockToggle={handleLockToggle}
+      onTelegramTokenSave={handleTelegramTokenSave}
+      onAvatarImageChange={handleAvatarImageChange}
+      onWorkflowAssign={handleWorkflowAssign}
+      onWorkflowUnassign={handleWorkflowUnassign}
+      onClearChat={handleClearChat}
+      onUpdateTransform={(patch) => dispatch({ type: "setCanvas", patch })}
+    />
+  );
+
+  let mainNode: React.ReactNode;
+  if (viewMode === "grid") {
+    mainNode = (
+      <GridView
         tiles={tiles}
-        projectId={project?.id ?? null}
-        transform={state.canvas}
-        viewportRef={viewportRef}
-        selectedTileId={state.selectedTileId}
-        canSend
-        models={mergedModels}
-        resolveModelsForTile={resolveModelsForTile}
-        getStatusForTile={getStatusForTile}
-        taskBoard={project?.taskBoard ?? null}
-        subProjects={project?.subProjects ?? []}
-        onTaskBoardMove={handleTaskBoardMove}
-        onTeamNameChange={handleTeamNameChange}
-        onAddTask={handleAddTask}
-        onUpdateTask={handleUpdateTask}
-        onRemoveTask={handleRemoveTask}
-        onDeleteBoard={handleDeleteTaskBoard}
-        onAddComment={handleAddComment}
-        onMarkCommentsRead={handleMarkCommentsRead}
-        onSubProjectMove={handleSubProjectMove}
-        onSubProjectNameChange={handleSubProjectNameChange}
-        onDeleteSubProject={handleDeleteSubProject}
         pods={project?.pods ?? []}
-        onPodMove={handlePodMove}
+        selectedTileId={state.selectedTileId}
+        onSelectTile={(id) => dispatch({ type: "selectTile", tileId: id })}
+        onTileReorder={handleTileReorder}
+        onTileReparent={handleTileReparent}
+        getStatusForTile={getStatusForTile}
         onPodNameChange={handlePodNameChange}
         onPodColorChange={handlePodColorChange}
         onDeletePod={handleDeletePod}
-        onPodAssignSubProject={handlePodAssignSubProject}
         onAddTileToPod={handleAddTileToPod}
-        onAgentSwap={handleAgentSwap}
-        onSelectTile={(id) => dispatch({ type: "selectTile", tileId: id })}
-        onMoveTile={(id, position) =>
-          project
-            ? dispatch({
-                type: "updateTile",
-                projectId: project.id,
-                tileId: id,
-                patch: { position },
-              })
-            : null
-        }
-        onResizeTile={(id, size) =>
-          project
-            ? dispatch({
-                type: "updateTile",
-                projectId: project.id,
-                tileId: id,
-                patch: {
-                  size: {
-                    height: Math.min(
-                      MAX_TILE_HEIGHT,
-                      Math.max(size.height, MIN_TILE_SIZE.height)
-                    ),
-                    width: Math.max(size.width, MIN_TILE_SIZE.width),
-                  },
-                },
-              })
-            : null
-        }
-        onDeleteTile={handleTileDelete}
-        onRenameTile={(id, name) => {
-          if (!project) return Promise.resolve(false);
-          return renameTile(project.id, id, name).then((result) => {
-            if (!result) return false;
-            if ("error" in result) {
-              window.alert(result.error);
-              return false;
-            }
-            if (result.warnings.length > 0) {
-              window.alert(result.warnings.join("\n"));
-            }
-            return true;
-          });
-        }}
-        onDraftChange={(id, value) =>
-          project
-            ? dispatch({
-                type: "updateTile",
-                projectId: project.id,
-                tileId: id,
-                patch: { draft: value },
-              })
-            : null
-        }
-        onSend={handleSend}
-        onModelChange={handleModelChange}
-        onThinkingChange={handleThinkingChange}
-        onAvatarShuffle={handleAvatarShuffle}
-        onNameShuffle={handleNameShuffle}
-        onParentChange={handleParentChange}
-        onLockToggle={handleLockToggle}
-        onTelegramTokenSave={handleTelegramTokenSave}
-        onAvatarImageChange={handleAvatarImageChange}
-        onWorkflowAssign={handleWorkflowAssign}
-        onWorkflowUnassign={handleWorkflowUnassign}
-        onClearChat={handleClearChat}
-        onUpdateTransform={(patch) => dispatch({ type: "setCanvas", patch })}
+        onRemoveTileFromPod={handleRemoveTileFromPod}
+      />
+    );
+  } else if (viewMode === "board") {
+    mainNode = (
+      <BoardView
+        taskBoard={project?.taskBoard ?? null}
+        tiles={tiles}
+        pods={project?.pods ?? []}
+        boardScope={boardScope}
+        onBoardScopeChange={handleBoardScopeChange}
+        onCreateTaskBoard={handleCreateTaskBoard}
+        onUpdateTask={handleScopedUpdateTask}
+        onAddTask={handleScopedAddTask}
+        onRemoveTask={handleScopedRemoveTask}
+      />
+    );
+  } else {
+    mainNode = (
+      <CanvasViewWrapper>
+        {canvasFlowNode}
+      </CanvasViewWrapper>
+    );
+  }
+
+  const detailNode = !isCanvasMode && selectedTile ? (
+    <AgentDetailPanel
+      tile={selectedTile}
+      projectId={project?.id ?? null}
+      canSend
+      models={resolveModelsForTile(selectedTile)}
+      gatewayStatus={getStatusForTile(selectedTile)}
+      allTiles={tiles.map((t) => ({ id: t.id, name: t.name }))}
+      onClose={() => dispatch({ type: "selectTile", tileId: null })}
+      onDelete={() => handleTileDelete(selectedTile.id)}
+      onNameChange={(name) => {
+        if (!project) return Promise.resolve(false);
+        return renameTile(project.id, selectedTile.id, name).then((result) => {
+          if (!result) return false;
+          if ("error" in result) {
+            window.alert(result.error);
+            return false;
+          }
+          if (result.warnings.length > 0) {
+            window.alert(result.warnings.join("\n"));
+          }
+          return true;
+        });
+      }}
+      onDraftChange={(value) =>
+        project
+          ? dispatch({
+              type: "updateTile",
+              projectId: project.id,
+              tileId: selectedTile.id,
+              patch: { draft: value },
+            })
+          : undefined
+      }
+      onSend={(message) => handleSend(selectedTile.id, selectedTile.sessionKey ?? "", message)}
+      onModelChange={(value) => handleModelChange(selectedTile.id, selectedTile.sessionKey ?? "", value)}
+      onThinkingChange={(value) => handleThinkingChange(selectedTile.id, selectedTile.sessionKey ?? "", value)}
+      onAvatarShuffle={() => handleAvatarShuffle(selectedTile.id)}
+      onNameShuffle={() => handleNameShuffle(selectedTile.id)}
+      onParentChange={(parentId) => handleParentChange(selectedTile.id, parentId)}
+      onLockToggle={(locked) => handleLockToggle(selectedTile.id, locked)}
+      onTelegramTokenSave={(token) => handleTelegramTokenSave(selectedTile.id, token)}
+      onAvatarImageChange={(url) => handleAvatarImageChange(selectedTile.id, url)}
+      onWorkflowAssign={(wfId) => handleWorkflowAssign(selectedTile.id, wfId)}
+      onWorkflowUnassign={(wfId) => handleWorkflowUnassign(selectedTile.id, wfId)}
+      onClearChat={() => handleClearChat(selectedTile.id)}
+    />
+  ) : null;
+
+  return (
+    <>
+      <MissionControlLayout
+        header={headerNode}
+        sidebar={sidebarNode}
+        main={mainNode}
+        detail={detailNode}
       />
 
-      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col gap-4 p-6 pt-24">
-        <div className="pointer-events-auto w-full">
-          <HeaderBar
-            projects={state.projects.map((entry) => ({ id: entry.id, name: entry.name, tileCount: entry.tiles.length }))}
-            activeProjectId={state.activeProjectId}
-            status={status}
-            reconnecting={reconnecting}
-            gatewayUrl={gatewayUrl}
-            scrumConnected={scrumConnected}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            hasTaskBoard={Boolean(project?.taskBoard)}
-            onCreateTaskBoard={handleCreateTaskBoard}
-            onCreateSubProject={() => {
-              setShowSubProjectForm((prev) => !prev);
-              setSubProjectName("");
-            }}
-            onProjectChange={(projectId) =>
-              dispatch({
-                type: "setActiveProject",
-                projectId: projectId.trim() ? projectId : null,
-              })
-            }
-            onCreateProject={() => {
-              setProjectWarnings([]);
-              setOpenProjectWarnings([]);
-              setShowOpenProjectForm(false);
-              setShowProjectForm((prev) => !prev);
-            }}
-            onOpenProject={() => {
-              setProjectWarnings([]);
-              setOpenProjectWarnings([]);
-              setShowProjectForm(false);
-              setShowOpenProjectForm((prev) => !prev);
-            }}
-            onDeleteProject={handleProjectDelete}
-            onNewAgent={handleNewAgent}
-            onImportAgent={handleImportAgent}
-            onCreateDiscordChannel={handleCreateDiscordChannel}
-            canCreateDiscordChannel={Boolean(project && project.tiles.length > 0)}
-            onReconnect={() => void gatewayConnect()}
-            onUndo={() => dispatch({ type: "undo" })}
-            onRedo={() => dispatch({ type: "redo" })}
-            onCreatePod={handleCreatePod}
-            showActivityFeed={showActivityFeed}
-            showDocuments={showDocuments}
-            showChat={showChat}
-            onToggleActivityFeed={() => setShowActivityFeed((prev) => !prev)}
-            onToggleDocuments={() => setShowDocuments((prev) => !prev)}
-            onToggleChat={() => setShowChat((prev) => !prev)}
-            onToggleNotifications={() => setShowNotifications((prev) => !prev)}
-            showNotifications={showNotifications}
-          />
+      {/* Overlay modals */}
+      {state.loading ? (
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-24 pointer-events-none">
+          <div className="pointer-events-auto glass-panel px-6 py-6 text-slate-700">Loading workspaces…</div>
         </div>
+      ) : null}
 
-        {state.loading ? (
-          <div className="pointer-events-auto mx-auto w-full max-w-4xl">
-            <div className="glass-panel px-6 py-6 text-slate-700">Loading workspaces…</div>
-          </div>
-        ) : null}
-
-        {showProjectForm ? (
-          <div className="pointer-events-auto mx-auto w-full max-w-5xl">
-            <div className="glass-panel px-6 py-6">
-              <div className="flex flex-col gap-4">
-                <div className="grid gap-4">
-                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-                    Workspace name
-                    <input
-                      className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
-                      value={projectName}
-                      onChange={(event) => setProjectName(event.target.value)}
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-white"
-                    type="button"
-                    onClick={handleProjectCreate}
-                  >
-                    Create Workspace
-                  </button>
-                  <button
-                    className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
-                    type="button"
-                    onClick={() => setShowProjectForm(false)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-                {projectWarnings.length > 0 ? (
-                  <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-700">
-                    {projectWarnings.join(" ")}
-                  </div>
-                ) : null}
+      {showProjectForm ? (
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-24 bg-black/10">
+          <div className="glass-panel w-full max-w-lg px-6 py-6">
+            <div className="flex flex-col gap-4">
+              <div className="grid gap-4">
+                <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
+                  Workspace name
+                  <input
+                    className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
+                    value={projectName}
+                    onChange={(event) => setProjectName(event.target.value)}
+                  />
+                </label>
               </div>
-            </div>
-          </div>
-        ) : null}
-
-        {showOpenProjectForm ? (
-          <div className="pointer-events-auto mx-auto w-full max-w-5xl">
-            <div className="glass-panel px-6 py-6">
-              <div className="flex flex-col gap-4">
-                <div className="grid gap-4">
-                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-                    Workspace path
-                    <input
-                      className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
-                      value={projectPath}
-                      onChange={(event) => setProjectPath(event.target.value)}
-                      placeholder="/Users/you/repos/my-workspace"
-                    />
-                  </label>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-white"
-                    type="button"
-                    onClick={handleProjectOpen}
-                  >
-                    Open Workspace
-                  </button>
-                  <button
-                    className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
-                    type="button"
-                    onClick={() => setShowOpenProjectForm(false)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-                {openProjectWarnings.length > 0 ? (
-                  <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-700">
-                    {openProjectWarnings.join(" ")}
-                  </div>
-                ) : null}
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  className="btn-primary px-5 py-2 text-sm"
+                  type="button"
+                  onClick={handleProjectCreate}
+                >
+                  Create Workspace
+                </button>
+                <button
+                  className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
+                  type="button"
+                  onClick={() => setShowProjectForm(false)}
+                >
+                  Cancel
+                </button>
               </div>
-            </div>
-          </div>
-        ) : null}
-
-        {errorMessage ? (
-          <div className="pointer-events-auto mx-auto w-full max-w-4xl">
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
-              {errorMessage}
-            </div>
-          </div>
-        ) : null}
-
-        {showImportDialog ? (
-          <div className="pointer-events-auto mx-auto w-full max-w-5xl">
-            <div className="glass-panel px-6 py-6">
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between">
-                  <div className="text-sm font-semibold text-slate-700">
-                    Import Agent
-                  </div>
-                  <button
-                    className="rounded-full border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-600"
-                    type="button"
-                    onClick={() => setShowImportDialog(false)}
-                  >
-                    Close
-                  </button>
+              {projectWarnings.length > 0 ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-700">
+                  {projectWarnings.join(" ")}
                 </div>
-                {importLoading ? (
-                  <div className="text-xs text-slate-500">Discovering agents...</div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    {discoveredAgents.length > 0 ? (
-                      <div className="flex flex-col gap-2">
-                        <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">Deployed Agents</div>
-                        {discoveredAgents.map((agent) => (
-                          <div
-                            key={agent.slug}
-                            className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white/80 px-4 py-3"
-                          >
-                            <div>
-                              <div className="text-sm font-semibold text-slate-800">
-                                {agent.profileName}
-                              </div>
-                              <div className="text-xs text-slate-500">
-                                {agent.gatewayPort ? `Port ${agent.gatewayPort}` : "PersonaBuilder"} &middot; {agent.slug}
-                                {agent.serviceName ? ` · ${agent.serviceName}` : ""}
-                              </div>
-                            </div>
-                            <button
-                              className="rounded-full bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-700"
-                              type="button"
-                              onClick={() => void handleImportAgentSelect(agent)}
-                            >
-                              Import
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                    {agentPresets.length > 0 ? (
-                      <div className="flex flex-col gap-2">
-                        <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">Templates</div>
-                        {agentPresets
-                          .filter((p) => !discoveredAgents.some((a) => a.slug === p.id))
-                          .map((preset) => (
-                          <div
-                            key={preset.id}
-                            className="flex items-center justify-between rounded-2xl border border-dashed border-slate-300 bg-white/60 px-4 py-3"
-                          >
-                            <div>
-                              <div className="text-sm font-semibold text-slate-700">
-                                {preset.name}
-                              </div>
-                              <div className="text-xs text-slate-400">
-                                {preset.archetype} &middot; {preset.desc}
-                              </div>
-                            </div>
-                            <button
-                              className="rounded-full border border-violet-300 bg-violet-50 px-4 py-1.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
-                              type="button"
-                              onClick={() => void handleDeployPreset(preset)}
-                            >
-                              Deploy
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                    {discoveredAgents.length === 0 && agentPresets.length === 0 ? (
-                      <div className="text-xs text-slate-500">
-                        No agents found. Use{" "}
-                        <a
-                          href="http://127.0.0.1:3779/"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-semibold text-violet-600 underline hover:text-violet-700"
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {showOpenProjectForm ? (
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-24 bg-black/10">
+          <div className="glass-panel w-full max-w-lg px-6 py-6">
+            <div className="flex flex-col gap-4">
+              <div className="grid gap-4">
+                <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
+                  Workspace path
+                  <input
+                    className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
+                    value={projectPath}
+                    onChange={(event) => setProjectPath(event.target.value)}
+                    placeholder="/Users/you/repos/my-workspace"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  className="btn-primary px-5 py-2 text-sm"
+                  type="button"
+                  onClick={handleProjectOpen}
+                >
+                  Open Workspace
+                </button>
+                <button
+                  className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
+                  type="button"
+                  onClick={() => setShowOpenProjectForm(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+              {openProjectWarnings.length > 0 ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-700">
+                  {openProjectWarnings.join(" ")}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {errorMessage ? (
+        <div className="fixed top-20 left-1/2 z-50 -translate-x-1/2">
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700 shadow-lg">
+            {errorMessage}
+          </div>
+        </div>
+      ) : null}
+
+      {showImportDialog ? (
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-12 pb-12 bg-black/10 overflow-y-auto">
+          <div className="glass-panel w-full max-w-lg px-6 py-6">
+            <div className="flex flex-col gap-4">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-semibold text-slate-700">
+                  Import Agent
+                </div>
+                <button
+                  className="rounded-full border border-slate-300 px-4 py-1.5 text-xs font-semibold text-slate-600"
+                  type="button"
+                  onClick={() => setShowImportDialog(false)}
+                >
+                  Close
+                </button>
+              </div>
+              {importLoading ? (
+                <div className="text-xs text-slate-500">Discovering agents...</div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {discoveredAgents.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">Deployed Agents</div>
+                      {discoveredAgents.map((agent) => (
+                        <div
+                          key={agent.slug}
+                          className={`flex items-center justify-between rounded-2xl border px-4 py-3 ${
+                            agent.source === "external"
+                              ? "border-amber-200 bg-amber-50/60"
+                              : "border-slate-200 bg-white/80"
+                          }`}
                         >
-                          Agent Builder
-                        </a>{" "}
-                        to create agents first.
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold text-slate-800">
+                                {agent.profileName}
+                              </span>
+                              {agent.source === "external" ? (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-semibold uppercase text-amber-700">
+                                  External
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {agent.gatewayPort ? `Port ${agent.gatewayPort}` : "PersonaBuilder"} &middot; {agent.slug}
+                              {agent.serviceName ? ` · ${agent.serviceName}` : ""}
+                            </div>
+                          </div>
+                          <button
+                            className={`rounded-full px-4 py-1.5 text-xs font-semibold text-white transition ${
+                              agent.source === "external"
+                                ? "bg-amber-600 hover:bg-amber-700"
+                                : "bg-violet-600 hover:bg-violet-700"
+                            }`}
+                            type="button"
+                            onClick={() => void handleImportAgentSelect(agent)}
+                          >
+                            Import
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {agentPresets.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">Templates</div>
+                      {agentPresets
+                        .filter((p) => !discoveredAgents.some((a) => a.slug === p.id))
+                        .map((preset) => (
+                        <div
+                          key={preset.id}
+                          className="flex items-center justify-between rounded-2xl border border-dashed border-slate-300 bg-white/60 px-4 py-3"
+                        >
+                          <div>
+                            <div className="text-sm font-semibold text-slate-700">
+                              {preset.name}
+                            </div>
+                            <div className="text-xs text-slate-400">
+                              {preset.archetype} &middot; {preset.desc}
+                            </div>
+                          </div>
+                          <button
+                            className="rounded-full border border-violet-300 bg-violet-50 px-4 py-1.5 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
+                            type="button"
+                            onClick={() => void handleDeployPreset(preset)}
+                          >
+                            Deploy
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {/* External agent section */}
+                  <div className="flex flex-col gap-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">External</div>
+                    <div className="rounded-2xl border border-slate-200 bg-white/80 px-4 py-3">
+                      <div className="flex flex-col gap-2">
+                        <input
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-800 outline-none focus:border-slate-400"
+                          type="text"
+                          placeholder="Agent name (e.g. Zeus)"
+                          value={externalName}
+                          onChange={(e) => setExternalName(e.target.value)}
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            className="w-28 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-800 outline-none focus:border-slate-400"
+                            type="number"
+                            placeholder="Port"
+                            value={externalPort}
+                            onChange={(e) => setExternalPort(e.target.value)}
+                          />
+                          <input
+                            className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-800 outline-none focus:border-slate-400"
+                            type="text"
+                            placeholder="Gateway token (optional)"
+                            value={externalToken}
+                            onChange={(e) => setExternalToken(e.target.value)}
+                          />
+                        </div>
+                        <button
+                          className="self-end rounded-full bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                          type="button"
+                          disabled={!externalName.trim() || !externalPort.trim()}
+                          onClick={() => void handleImportExternal()}
+                        >
+                          Add External
+                        </button>
                       </div>
-                    ) : null}
+                    </div>
                   </div>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {showSubProjectForm ? (
-          <div className="pointer-events-auto mx-auto w-full max-w-5xl">
-            <div className="glass-panel px-6 py-6">
-              <div className="flex flex-col gap-4">
-                <div className="grid gap-4">
-                  <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-                    Sub-project name
-                    <input
-                      className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
-                      value={subProjectName}
-                      onChange={(event) => setSubProjectName(event.target.value)}
-                      placeholder="e.g. backend-api"
-                    />
-                  </label>
+                  {discoveredAgents.length === 0 && agentPresets.length === 0 ? (
+                    <div className="text-xs text-slate-500">
+                      No deployed agents found. Use{" "}
+                      <a
+                        href="http://127.0.0.1:3779/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-violet-600 underline hover:text-violet-700"
+                      >
+                        Agent Builder
+                      </a>{" "}
+                      to create agents, or add an external agent above.
+                    </div>
+                  ) : null}
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    className="rounded-full bg-emerald-600 px-5 py-2 text-sm font-semibold text-white"
-                    type="button"
-                    onClick={handleCreateSubProject}
-                  >
-                    Create Sub-Project
-                  </button>
-                  <button
-                    className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
-                    type="button"
-                    onClick={() => setShowSubProjectForm(false)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
           </div>
-        ) : null}
-
-        {project ? null : (
-          <div className="pointer-events-auto mx-auto w-full max-w-4xl">
-            <div className="glass-panel px-6 py-8 text-slate-600">
-              Create a workspace to begin.
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Mission Control Panels */}
-      {showActivityFeed && project ? (
-        <ActivityFeed
-          projectId={project.id}
-          onClose={() => setShowActivityFeed(false)}
-        />
-      ) : null}
-
-      {showDocuments && project ? (
-        <DocumentPanel
-          projectId={project.id}
-          onClose={() => setShowDocuments(false)}
-        />
-      ) : null}
-
-      {showChat && project ? (
-        <ChatPanel
-          projectId={project.id}
-          onClose={() => setShowChat(false)}
-        />
-      ) : null}
-
-      {showNotifications && project ? (
-        <div className="fixed right-4 top-16 z-[60]">
-          <NotificationDropdown
-            projectId={project.id}
-            onClose={() => setShowNotifications(false)}
-          />
         </div>
       ) : null}
-    </div>
+
+      {showSubProjectForm ? (
+        <div className="fixed inset-0 z-50 flex items-start justify-center pt-24 bg-black/10">
+          <div className="glass-panel w-full max-w-lg px-6 py-6">
+            <div className="flex flex-col gap-4">
+              <div className="grid gap-4">
+                <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
+                  Sub-project name
+                  <input
+                    className="h-11 rounded-full border border-slate-300 bg-white/80 px-4 text-sm text-slate-900 outline-none"
+                    value={subProjectName}
+                    onChange={(event) => setSubProjectName(event.target.value)}
+                    placeholder="e.g. backend-api"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  className="rounded-full bg-emerald-600 px-5 py-2 text-sm font-semibold text-white"
+                  type="button"
+                  onClick={handleCreateSubProject}
+                >
+                  Create Sub-Project
+                </button>
+                <button
+                  className="rounded-full border border-slate-300 px-5 py-2 text-sm font-semibold text-slate-700"
+                  type="button"
+                  onClick={() => setShowSubProjectForm(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {showEmailSettings && project ? (
+        <EmailSettingsPanel
+          config={project.emailConfig ?? null}
+          agentNames={tiles.map((t) => t.name)}
+          onSave={handleSaveEmailConfig}
+          onClose={() => setShowEmailSettings(false)}
+        />
+      ) : null}
+
+      {!project && !state.loading ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center pointer-events-none">
+          <div className="pointer-events-auto glass-panel px-6 py-8 text-slate-600">
+            Create a workspace to begin.
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 };
 

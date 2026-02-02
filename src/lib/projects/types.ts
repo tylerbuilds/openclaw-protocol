@@ -12,6 +12,13 @@ export type TaskComment = {
   read: boolean;
 };
 
+export type TaskLink = {
+  id: string;
+  url: string;
+  title?: string;
+  addedAt: number;
+};
+
 export type BoardTask = {
   id: string;
   title: string;
@@ -24,6 +31,8 @@ export type BoardTask = {
   scrumTaskId?: string;
   convexTaskId?: string;
   comments?: TaskComment[];
+  links?: TaskLink[];
+  n8nWorkflowIds?: string[];
   createdAt: number;
   startedAt?: number;
   completedAt?: number;
@@ -47,8 +56,10 @@ export type Pod = {
   color: string;
   tileIds: string[];
   assignedSubProjectId?: string | null;
+  linkedPodIds?: string[];
   position: { x: number; y: number };
   createdAt: number;
+  tasks?: BoardTask[];
 };
 
 // ---------- Sub-Project Folders ----------
@@ -79,7 +90,7 @@ export type AgentLevel = "intern" | "specialist" | "lead";
 
 export type ProjectTileRole = "coding" | "research" | "marketing" | "overseer" | "pm" | "analyst" | "content";
 
-export type ProjectTileSource = "studio" | "clawbuilder";
+export type ProjectTileSource = "studio" | "clawbuilder" | "external";
 
 export type ProjectTileClawMeta = {
   profileSlug: string;
@@ -116,8 +127,22 @@ export type ProjectTile = {
   instanceStats?: AgentInstanceStats | null;
   personaSlug?: string | null;
   level?: AgentLevel | null;
+  sortOrder?: number | null;
   isRemote?: boolean;
   convexAgentId?: string | null;
+  tasks?: BoardTask[];
+};
+
+export type ProjectEmailConfig = {
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPass: string;
+  useTls: boolean;
+  rootDomain: string;
+  rootPrefix: string;
+  notifyEmail: string;
+  enabled: boolean;
 };
 
 export type Project = {
@@ -130,6 +155,7 @@ export type Project = {
   taskBoard?: TaskBoard | null;
   subProjects?: SubProject[];
   pods?: Pod[];
+  emailConfig?: ProjectEmailConfig | null;
 };
 
 export type ProjectsStore = {
@@ -207,6 +233,7 @@ export type ProjectTileUpdatePayload = {
   parentId?: string | null;
   n8nWorkflowIds?: string[];
   instanceStats?: AgentInstanceStats | null;
+  sortOrder?: number | null;
 };
 
 export type ProjectTileUpdateResult = {

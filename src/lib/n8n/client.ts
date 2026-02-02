@@ -14,6 +14,7 @@ export type N8nWorkflowSummary = {
   name: string;
   active: boolean;
   tags: Array<{ id: string; name: string }>;
+  hasWebhookTrigger?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -94,11 +95,22 @@ const n8nFetch = async <T>(
 export const listWorkflows = async (
   config: N8nConfig
 ): Promise<N8nWorkflowSummary[]> => {
-  const result = await n8nFetch<{ data: N8nWorkflowSummary[] }>(
+  const result = await n8nFetch<{ data: N8nWorkflowDetail[] }>(
     config,
     "/api/v1/workflows"
   );
-  return Array.isArray(result.data) ? result.data : [];
+  const workflows = Array.isArray(result.data) ? result.data : [];
+  return workflows.map((wf) => ({
+    id: wf.id,
+    name: wf.name,
+    active: wf.active,
+    tags: wf.tags,
+    hasWebhookTrigger: (wf.nodes ?? []).some(
+      (n) => n.type === "n8n-nodes-base.webhook"
+    ),
+    createdAt: wf.createdAt,
+    updatedAt: wf.updatedAt,
+  }));
 };
 
 export const getWorkflow = async (

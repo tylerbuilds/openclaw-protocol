@@ -54,9 +54,24 @@ const seedMoltyTile = (project: Project): Project => {
   return { ...project, tiles: [molty, ...tiles] };
 };
 
+const backfillSortOrder = (project: Project): Project => {
+  const needsBackfill = project.tiles.some((t) => t.sortOrder == null);
+  const hasDuplicates =
+    !needsBackfill &&
+    new Set(project.tiles.map((t) => t.sortOrder)).size !== project.tiles.length;
+  if (!needsBackfill && !hasDuplicates) return project;
+  return {
+    ...project,
+    tiles: project.tiles.map((t, i) => ({
+      ...t,
+      sortOrder: needsBackfill && t.sortOrder == null ? i * 10 : (hasDuplicates ? i * 10 : t.sortOrder),
+    })),
+  };
+};
+
 export const normalizeProjectsStore = (store: ProjectsStore): ProjectsStore => {
   const rawProjects = Array.isArray(store.projects) ? store.projects : [];
-  const projects = rawProjects.map(seedMoltyTile).map((p) => ({
+  const projects = rawProjects.map(seedMoltyTile).map(backfillSortOrder).map((p) => ({
     ...p,
     taskBoard: p.taskBoard ?? null,
     subProjects: Array.isArray(p.subProjects) ? p.subProjects : [],
@@ -148,9 +163,47 @@ export const removeTileFromProject = (
     version: STORE_VERSION,
     projects: store.projects.map((project) => {
       if (project.id !== projectId) return project;
-      const nextTiles = project.tiles.filter((tile) => tile.id !== tileId);
+      const nextTiles = project.tiles
+        .filter((tile) => tile.id !== tileId)
+        .map((tile) =>
+          tile.parentId === tileId ? { ...tile, parentId: null } : tile
+        );
       removed = removed || nextTiles.length !== project.tiles.length;
-      return { ...project, tiles: nextTiles, updatedAt: now };
+
+      // Clean up task board assignments
+      const nextTaskBoard = project.taskBoard
+        ? {
+            ...project.taskBoard,
+            tasks: project.taskBoard.tasks.map((task) =>
+              task.assignedTileIds.includes(tileId)
+                ? { ...task, assignedTileIds: task.assignedTileIds.filter((id) => id !== tileId) }
+                : task
+            ),
+          }
+        : project.taskBoard;
+
+      // Clean up pod memberships
+      const nextPods = (project.pods ?? []).map((pod) =>
+        pod.tileIds.includes(tileId)
+          ? { ...pod, tileIds: pod.tileIds.filter((id) => id !== tileId) }
+          : pod
+      );
+
+      // Clean up sub-project connections
+      const nextSubProjects = (project.subProjects ?? []).map((sp) =>
+        sp.connectedTileIds.includes(tileId)
+          ? { ...sp, connectedTileIds: sp.connectedTileIds.filter((id) => id !== tileId) }
+          : sp
+      );
+
+      return {
+        ...project,
+        tiles: nextTiles,
+        taskBoard: nextTaskBoard,
+        pods: nextPods,
+        subProjects: nextSubProjects,
+        updatedAt: now,
+      };
     }),
   };
   return { store: nextStore, removed };

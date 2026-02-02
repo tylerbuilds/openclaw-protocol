@@ -31,6 +31,7 @@ export const AgentRosterItem = ({ tile, isSelected, onClick }: AgentRosterItemPr
           ? "bg-slate-100 shadow-sm"
           : "hover:bg-slate-50"
       }`}
+      data-selected={isSelected}
       onClick={onClick}
     >
       <div className="relative flex-shrink-0">

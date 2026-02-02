@@ -21,6 +21,7 @@ export async function GET() {
         name: w.name,
         active: w.active,
         tags: w.tags ?? [],
+        hasWebhookTrigger: w.hasWebhookTrigger ?? false,
         createdAt: w.createdAt,
         updatedAt: w.updatedAt,
       })),

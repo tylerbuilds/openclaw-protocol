@@ -190,6 +190,7 @@ export type N8nWorkflowListItem = {
   name: string;
   active: boolean;
   tags: Array<{ id: string; name: string }>;
+  hasWebhookTrigger?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -250,6 +251,7 @@ export type DiscoveredAgent = {
   compactionMode?: string | null;
   maxConcurrent?: number | null;
   hasSoulFile?: boolean;
+  source?: "clawbuilder" | "external";
 };
 
 export type AgentPreset = {
@@ -304,7 +306,7 @@ export const importClawBuilderAgent = async (
         name: agent.profileName,
         role: "coding" as const,
         parentId: parentTileId,
-        source: "clawbuilder" as const,
+        source: agent.source ?? "clawbuilder",
         stateDir: agent.stateDir,
         gatewayPort: agent.gatewayPort ?? null,
         gatewayToken: agent.gatewayToken ?? null,

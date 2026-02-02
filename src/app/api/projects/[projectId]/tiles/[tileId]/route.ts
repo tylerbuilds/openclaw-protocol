@@ -85,8 +85,16 @@ export async function PATCH(
     const n8nWorkflowIds = hasN8nWorkflowIds
       ? (body.n8nWorkflowIds as string[]).filter((id) => typeof id === "string" && id.trim())
       : undefined;
+    const hasSortOrder = body?.sortOrder !== undefined;
+    const sortOrder = hasSortOrder
+      ? (typeof body.sortOrder === "number" && Number.isFinite(body.sortOrder) ? body.sortOrder : null)
+      : undefined;
 
-    if (!name && !avatarSeed && !hasParentId && !hasLocked && !hasTelegramBotToken && !hasAvatarImageUrl && !hasN8nWorkflowIds) {
+    if (hasSortOrder && sortOrder !== null && sortOrder !== undefined && (sortOrder < -1e9 || sortOrder > 1e9)) {
+      return NextResponse.json({ error: "sortOrder out of range." }, { status: 400 });
+    }
+
+    if (!name && !avatarSeed && !hasParentId && !hasLocked && !hasTelegramBotToken && !hasAvatarImageUrl && !hasN8nWorkflowIds && !hasSortOrder) {
       return NextResponse.json(
         { error: "Tile update requires at least one field." },
         { status: 400 }
@@ -103,6 +111,7 @@ export async function PATCH(
     const { store, projectId: resolvedProjectId, tileId: resolvedTileId, tile } = resolved;
 
     // Lock enforcement: when locked, only the `locked` field itself can be toggled
+    // sortOrder is exempt from lock (allows drag reorder of locked agents)
     if (tile.locked && !hasLocked) {
       const hasProtectedField = name || avatarSeed || hasParentId || hasTelegramBotToken || hasAvatarImageUrl || hasN8nWorkflowIds;
       if (hasProtectedField) {
@@ -182,6 +191,7 @@ export async function PATCH(
       ...(hasTelegramBotToken ? { telegramBotToken: telegramBotToken ?? null } : {}),
       ...(hasAvatarImageUrl ? { avatarImageUrl: avatarImageUrl ?? null } : {}),
       ...(hasN8nWorkflowIds ? { n8nWorkflowIds } : {}),
+      ...(hasSortOrder ? { sortOrder: sortOrder ?? null } : {}),
     };
     const nextStore = updateTileInProject(
       store,

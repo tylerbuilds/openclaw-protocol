@@ -6,6 +6,8 @@ import path from "node:path";
 
 import { logger } from "@/lib/logger";
 import type { ProjectTileClawMeta } from "@/lib/projects/types";
+import { resolveStateDir } from "@/lib/clawdbot/paths";
+import { resolveGatewayConfig } from "@/lib/clawdbot/gateway";
 
 export const runtime = "nodejs";
 
@@ -29,6 +31,7 @@ export type DiscoveredAgent = {
   compactionMode?: string | null;
   maxConcurrent?: number | null;
   hasSoulFile?: boolean;
+  source?: "clawbuilder" | "external";
 };
 
 type AgentConfig = {
@@ -127,12 +130,64 @@ const discoverAgents = (): DiscoveredAgent[] => {
   return agents;
 };
 
+const discoverMainGatewayAgents = (): DiscoveredAgent[] => {
+  const results: DiscoveredAgent[] = [];
+  try {
+    const stateDir = resolveStateDir();
+    const configPath = [
+      path.join(stateDir, "openclaw.json"),
+      path.join(stateDir, "clawdbot.json"),
+      path.join(stateDir, "moltbot.json"),
+    ].find((p) => fs.existsSync(p));
+    if (!configPath) return results;
+
+    const raw = fs.readFileSync(configPath, "utf8");
+    const config = JSON.parse(raw) as AgentConfig;
+    const gwConfig = resolveGatewayConfig(config as Record<string, unknown>);
+    const portMatch = gwConfig.gatewayUrl.match(/:(\d+)$/);
+    const port = portMatch ? parseInt(portMatch[1], 10) : 0;
+    if (!port) return results;
+
+    const token = gwConfig.token || null;
+
+    // Zeus — the main gateway / system agent
+    results.push({
+      slug: "zeus-main",
+      profileName: "Zeus",
+      stateDir,
+      gatewayPort: port,
+      gatewayToken: token,
+      serviceName: config.service?.name ?? null,
+      source: "external",
+    });
+
+    // Molty — the default "main" agent on the same gateway
+    const mainAgentDir = path.join(stateDir, "agents", "main");
+    if (fs.existsSync(mainAgentDir)) {
+      results.push({
+        slug: "molty-main",
+        profileName: "Molty",
+        stateDir,
+        gatewayPort: port,
+        gatewayToken: token,
+        serviceName: config.service?.name ?? null,
+        source: "external",
+      });
+    }
+  } catch {
+    // ignore
+  }
+  return results;
+};
+
 export async function GET() {
   try {
     const [agents, presets] = await Promise.all([
       discoverAgents(),
       fetchPresets(),
     ]);
+    const mainAgents = discoverMainGatewayAgents();
+    agents.unshift(...mainAgents);
     return NextResponse.json({ agents, presets });
   } catch (err) {
     const message =
