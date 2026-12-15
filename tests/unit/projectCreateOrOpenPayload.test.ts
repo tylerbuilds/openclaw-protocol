@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseProjectCreateOrOpenPayload } from "@/app/api/projects/route";
+import { parseProjectCreateOrOpenPayload } from "@/lib/projects/parseCreateOrOpen";
 
 describe("project create/open payload parser", () => {
   it("parses name-only payload", () => {
