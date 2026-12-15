@@ -8,11 +8,16 @@ import {
   resolveProjectTileFromParams,
 } from "@/lib/projects/resolve.server";
 
-vi.mock("@/app/api/projects/store", () => ({
-  loadStore: vi.fn(),
-}));
+vi.mock("@/app/api/projects/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/app/api/projects/store")>();
+  return {
+    ...actual,
+    loadStore: vi.fn(),
+    normalizeProjectsStore: vi.fn(actual.normalizeProjectsStore),
+  };
+});
 
-import { loadStore } from "@/app/api/projects/store";
+import { loadStore, normalizeProjectsStore } from "@/app/api/projects/store";
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -94,14 +99,18 @@ describe("project API resolve helpers", () => {
   });
 
   it("resolveProjectFromParams returns store and project", async () => {
-    const store = makeStore();
-    vi.mocked(loadStore).mockReturnValue(store);
+    const raw = makeStore();
+    vi.mocked(loadStore).mockReturnValue(raw);
 
     const result = await resolveProjectFromParams(Promise.resolve({ projectId: "project-1" }));
 
     expect(result.ok).toBe(true);
     if (result.ok) {
+      expect(normalizeProjectsStore).toHaveBeenCalledWith(raw);
+      const store = vi.mocked(normalizeProjectsStore).mock.results[0].value as ProjectsStore;
       expect(result.store).toBe(store);
+      expect(store.projects[0].taskBoard).toBeNull();
+      expect(store.projects[0].subProjects).toEqual([]);
       expect(result.projectId).toBe("project-1");
       expect(result.project).toEqual(store.projects[0]);
     }
@@ -122,8 +131,8 @@ describe("project API resolve helpers", () => {
   });
 
   it("resolveProjectTileFromParams returns store and tile", async () => {
-    const store = makeStore();
-    vi.mocked(loadStore).mockReturnValue(store);
+    const raw = makeStore();
+    vi.mocked(loadStore).mockReturnValue(raw);
 
     const result = await resolveProjectTileFromParams(
       Promise.resolve({ projectId: "project-1", tileId: "tile-1" })
@@ -131,10 +140,14 @@ describe("project API resolve helpers", () => {
 
     expect(result.ok).toBe(true);
     if (result.ok) {
+      expect(normalizeProjectsStore).toHaveBeenCalledWith(raw);
+      const store = vi.mocked(normalizeProjectsStore).mock.results[0].value as ProjectsStore;
       expect(result.store).toBe(store);
+      expect(store.projects[0].taskBoard).toBeNull();
+      expect(store.projects[0].subProjects).toEqual([]);
       expect(result.projectId).toBe("project-1");
       expect(result.tileId).toBe("tile-1");
-      expect(result.tile).toEqual(store.projects[0].tiles[0]);
+      expect(result.tile).toEqual(store.projects[0].tiles.find((t) => t.id === "tile-1"));
     }
   });
 

@@ -17,6 +17,8 @@ const makeProject = (id: string): Project => ({
   createdAt: 1,
   updatedAt: 1,
   tiles: [],
+  taskBoard: null,
+  subProjects: [],
 });
 
 const makeTile = (id: string): ProjectTile => ({
@@ -33,6 +35,16 @@ const makeTile = (id: string): ProjectTile => ({
 });
 
 describe("projectsStore", () => {
+  it("backfills missing board and folder fields on older projects", () => {
+    const legacy = makeProject("legacy");
+    delete legacy.taskBoard;
+    delete legacy.subProjects;
+    const normalized = normalizeProjectsStore({
+      version: 2, activeProjectId: legacy.id, projects: [legacy],
+    });
+    expect(normalized.projects).toEqual([{ ...legacy, taskBoard: null, subProjects: [] }]);
+  });
+
   it("normalizesEmptyProjects", () => {
     const store: ProjectsStore = {
       version: 2,
